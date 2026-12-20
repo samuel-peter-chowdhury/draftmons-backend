@@ -50,20 +50,6 @@ export class PokemonOutputDto extends BaseOutputDto {
   @Expose()
   @Transform(({ obj }) => {
     if (obj.sprite) return obj.sprite; // manual override — see below
-    if (!obj.name) {
-      return '';
-    }
-    const sanitizedName = obj.name
-      .replace(/\s+/g, '-')
-      .replace(/[^a-zA-Z0-9-]/g, '')
-      .toLowerCase();
-    return `https://www.smogon.com/dex/media/sprites/xy/${sanitizedName}.gif`;
-  })
-  spriteGifUrl: string;
-
-  @Expose()
-  @Transform(({ obj }) => {
-    if (obj.sprite) return obj.sprite; // manual override — see below
     if (!obj.name) return '';
     // Showdown's sprite CDN keeps a hyphen between base species and forme for
     // true alternate formes (charizard-megax, rayquaza-mega, darmanitan-galar)
