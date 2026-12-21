@@ -143,6 +143,50 @@ describe('TeamService — Showdown username uniqueness (DMS-10)', () => {
     expect(teamRepo.update).not.toHaveBeenCalled();
   });
 
+  it('allows a rename of a team whose effective username is already shared (owner with two teams)', async () => {
+    const { service, teamRepo } = makeService();
+    // A second season-1 team owned by CLAIMED's owner — same effective username.
+    // User 30 shares CLAIMED's owner's username (the mock user repo resolves it), standing in
+    // for one coach owning both teams.
+    const SECOND = {
+      ...CLAIMED,
+      id: 8,
+      name: 'Team Psyduck',
+      userId: 30,
+      user: { id: 30, showdownUsername: 'MistyWaterflower' },
+    };
+    teamRepo.find.mockResolvedValueOnce([...ALL_TEAMS, SECOND]);
+    teamRepo.findOne.mockResolvedValue(SECOND);
+
+    // The details form resends userId and showdownUsername with the new name.
+    await service.update(
+      { id: SECOND.id },
+      { name: 'Team Golduck', userId: SECOND.userId, showdownUsername: null },
+    );
+
+    expect(teamRepo.update).toHaveBeenCalled();
+  });
+
+  it('treats a case/punctuation-only change as the same identity', async () => {
+    const { service, teamRepo } = makeService();
+
+    await service.update({ id: UNCLAIMED_NAMED.id }, { showdownUsername: 'ash ketchum' });
+
+    expect(teamRepo.find).not.toHaveBeenCalled();
+    expect(teamRepo.update).toHaveBeenCalled();
+  });
+
+  it('still rejects a real change to a colliding name', async () => {
+    const { service } = makeService();
+
+    await expect(
+      service.update(
+        { id: NAMELESS.id },
+        { name: 'x', userId: null, showdownUsername: 'ashketchum' },
+      ),
+    ).rejects.toBeInstanceOf(ValidationError);
+  });
+
   it('checks uniqueness on create', async () => {
     const { service, teamRepo } = makeService();
 

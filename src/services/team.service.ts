@@ -10,6 +10,14 @@ import {
   findEffectiveUsernameConflict,
   getEffectiveShowdownUsername,
 } from '../utils/team-showdown.utils';
+import { toID } from '../utils/showdown-id.utils';
+
+interface TeamIdentity {
+  teamId?: number;
+  seasonId: number;
+  userId: number | null;
+  showdownUsername: string | null;
+}
 
 @Service()
 export class TeamService extends BaseService<Team, TeamInputDto> {
@@ -46,17 +54,28 @@ export class TeamService extends BaseService<Team, TeamInputDto> {
       data.userId !== undefined ||
       data.seasonId !== undefined;
     const existing =
-      data.logoUrl !== undefined || identityChanged ? await this.findOne(where) : undefined;
+      data.logoUrl !== undefined || identityChanged
+        ? await this.findOne(where, { user: true })
+        : undefined;
 
     if (existing && identityChanged) {
       // Post-save values: a key in the payload wins (an explicit null included).
-      await this.assertUniqueShowdownUsername({
+      const next = {
         teamId: existing.id,
         seasonId: data.seasonId !== undefined ? data.seasonId : existing.seasonId,
         userId: data.userId !== undefined ? data.userId : existing.userId,
         showdownUsername:
           data.showdownUsername !== undefined ? data.showdownUsername : existing.showdownUsername,
-      });
+      };
+      // Forms resend every field, so a key being present doesn't mean the identity
+      // moved. Only re-check when the effective username (by toID) or the season
+      // actually changes — otherwise a plain rename of a team that already shares a
+      // name (an owner with two teams in the season, legacy duplicates) would 400.
+      const currentName = getEffectiveShowdownUsername(existing);
+      const nextName = await this.effectiveShowdownUsername(next, existing);
+      const unchanged =
+        next.seasonId === existing.seasonId && toID(nextName ?? '') === toID(currentName ?? '');
+      if (!unchanged) await this.assertUniqueShowdownUsername(next, nextName);
     }
 
     const oldLogoUrl = data.logoUrl !== undefined ? existing?.logoUrl : undefined;
@@ -92,26 +111,39 @@ export class TeamService extends BaseService<Team, TeamInputDto> {
   }
 
   /**
-   * Per-season uniqueness of effective Showdown usernames (owner's name, else the
-   * team's own). The rule spans team and user, so it lives here rather than in a
-   * DB constraint. Throws 400 when another team in the season already resolves to
-   * the same toID.
+   * The effective username `next` would resolve to after the save. Reuses the
+   * already-loaded owner when `userId` is unchanged, else loads the new owner.
    */
-  private async assertUniqueShowdownUsername(next: {
-    teamId?: number;
-    seasonId: number;
-    userId: number | null;
-    showdownUsername: string | null;
-  }): Promise<void> {
-    const owner = next.userId
-      ? await this.UserRepository.findOne({ where: { id: next.userId } })
-      : null;
-    const candidate = getEffectiveShowdownUsername({
+  private async effectiveShowdownUsername(
+    next: TeamIdentity,
+    existing?: Team,
+  ): Promise<string | null> {
+    const owner =
+      existing && next.userId === existing.userId
+        ? existing.user
+        : next.userId
+          ? await this.UserRepository.findOne({ where: { id: next.userId } })
+          : null;
+    return getEffectiveShowdownUsername({
       id: next.teamId ?? 0,
       name: '',
       showdownUsername: next.showdownUsername,
       user: owner,
     });
+  }
+
+  /**
+   * Per-season uniqueness of effective Showdown usernames (owner's name, else the
+   * team's own). The rule spans team and user, so it lives here rather than in a
+   * DB constraint. Throws 400 when another team in the season already resolves to
+   * the same toID.
+   */
+  private async assertUniqueShowdownUsername(
+    next: TeamIdentity,
+    effective?: string | null,
+  ): Promise<void> {
+    const candidate =
+      effective !== undefined ? effective : await this.effectiveShowdownUsername(next);
     if (candidate === null) return;
 
     const seasonTeams = await this.TeamRepository.find({

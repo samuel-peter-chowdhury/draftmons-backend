@@ -411,7 +411,9 @@ export class MatchUploadController {
    *     description: >
    *       Narrower counterpart to /analyze for the manual-entry flow. The target match is already
    *       known, so one replay is fetched and parsed and its two players are resolved against that
-   *       match's two teams (via each team owner's showdownUsername, or a playerOverrides pick).
+   *       match's two teams — by each team's effective Showdown username (the owner's
+   *       showdownUsername, else the team's own), then by roster (the player's Pokémon matched
+   *       against each team's draft pool), or by a playerOverrides pick.
    *       Returns the resolved winner/differential/stats for that single game so the moderator can
    *       pre-fill one manual game row. Never writes to the database.
    *     security:
