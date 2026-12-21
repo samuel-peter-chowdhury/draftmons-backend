@@ -144,6 +144,14 @@ export class TeamController extends BaseController<Team, TeamInputDto, TeamOutpu
    *           nullable: true
    *           description: ID of the team owner, or null if the team has no assigned coach
    *           example: 5
+   *         showdownUsername:
+   *           type: string
+   *           nullable: true
+   *           maxLength: 18
+   *           description: >
+   *             Fallback Showdown username used to match this team in replay uploads when it has
+   *             no owner, or the owner has no Showdown username (the owner's name takes precedence).
+   *           example: "AshKetchum"
    *         isActive:
    *           type: boolean
    *           description: Whether the team is currently active
@@ -209,6 +217,15 @@ export class TeamController extends BaseController<Team, TeamInputDto, TeamOutpu
    *           description: ID of the team owner. Omit or set to null to create an unassigned team.
    *           example: 5
    *           minimum: 1
+   *         showdownUsername:
+   *           type: string
+   *           nullable: true
+   *           maxLength: 18
+   *           description: >
+   *             Fallback Showdown username for replay matching. Trimmed; blank is stored as null.
+   *             Rejected with 400 if another team in the season already resolves to the same
+   *             effective username (owner's name, else the team's).
+   *           example: "AshKetchum"
    *
    *     TeamUpdateInput:
    *       type: object
@@ -230,6 +247,15 @@ export class TeamController extends BaseController<Team, TeamInputDto, TeamOutpu
    *           description: ID of the team owner. Set to null to unassign the current owner.
    *           example: 5
    *           minimum: 1
+   *         showdownUsername:
+   *           type: string
+   *           nullable: true
+   *           maxLength: 18
+   *           description: >
+   *             Fallback Showdown username for replay matching. Trimmed; blank is stored as null.
+   *             Rejected with 400 if another team in the season already resolves to the same
+   *             effective username (owner's name, else the team's).
+   *           example: "AshKetchum"
    */
 
   /**

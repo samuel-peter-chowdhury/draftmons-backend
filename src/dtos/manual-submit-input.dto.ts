@@ -11,6 +11,7 @@ import {
 import { Type } from 'class-transformer';
 import { BaseInputDto } from './base.dto';
 import { MatchResultSource } from '../entities/match.entity';
+import { LearnedUsernameInputDto } from './submit-input.dto';
 
 // The two result sources a moderator can write by hand. REPLAY is reserved for
 // the parsed-replay pipeline (SubmitInputDto / MatchAnalysisService.submit()).
@@ -92,4 +93,10 @@ export class ManualSubmitInputDto extends BaseInputDto {
   @ValidateNested({ each: true })
   @Type(() => ManualGameInputDto)
   games: ManualGameInputDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => LearnedUsernameInputDto)
+  learnedUsernames?: LearnedUsernameInputDto[];
 }

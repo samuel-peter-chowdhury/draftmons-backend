@@ -1,5 +1,6 @@
 import { Brackets, FindOptionsRelations, FindOptionsWhere, Repository } from 'typeorm';
 import { User } from '../entities/user.entity';
+import { Team } from '../entities/team.entity';
 import { BaseService } from './base.service';
 import { Service, Inject } from 'typedi';
 import { UserInputDto } from '../dtos/user.dto';
@@ -7,6 +8,12 @@ import { deleteOwnedBlob } from '../utils/blob.utils';
 import { PaginatedResponse, PaginationOptions, SortOptions } from '../utils/pagination.utils';
 import { hydrateRelations } from '../utils/relation-hydration.utils';
 import { Request } from 'express';
+import { ValidationError } from '../errors';
+import { toID } from '../utils/showdown-id.utils';
+import {
+  findEffectiveUsernameConflict,
+  getEffectiveShowdownUsername,
+} from '../utils/team-showdown.utils';
 
 @Service()
 export class UserService extends BaseService<User, UserInputDto> {
@@ -17,6 +24,8 @@ export class UserService extends BaseService<User, UserInputDto> {
   constructor(
     @Inject('UserRepository')
     private userRepository: Repository<User>,
+    @Inject('TeamRepository')
+    private teamRepository: Repository<Team>,
   ) {
     super(userRepository, 'User');
   }
@@ -26,6 +35,13 @@ export class UserService extends BaseService<User, UserInputDto> {
     data: Partial<UserInputDto>,
     relations?: FindOptionsRelations<User>,
   ): Promise<User> {
+    if (data.showdownUsername !== undefined) {
+      const current = await this.findOne(where);
+      // Same Showdown identity (case/spacing/punctuation aside) → nothing to re-check.
+      if (toID(data.showdownUsername ?? '') !== toID(current.showdownUsername ?? '')) {
+        await this.assertOwnedTeamsKeepUniqueUsernames(current.id, data.showdownUsername);
+      }
+    }
     const oldAvatarUrl =
       data.avatarUrl !== undefined ? (await this.findOne(where)).avatarUrl : undefined;
     const updated = await super.update(where, data, relations);
@@ -33,6 +49,43 @@ export class UserService extends BaseService<User, UserInputDto> {
       await deleteOwnedBlob(oldAvatarUrl);
     }
     return updated;
+  }
+
+  /**
+   * A user's Showdown username is the effective username of every team they own
+   * (see team-showdown.utils), so changing it must respect the same per-season
+   * uniqueness TeamService enforces on team writes — otherwise two teams in a
+   * season resolve to one replay name and match analysis cannot tell them apart.
+   */
+  private async assertOwnedTeamsKeepUniqueUsernames(
+    userId: number,
+    nextUsername: string | null | undefined,
+  ): Promise<void> {
+    const ownedTeams = await this.teamRepository.find({ where: { userId } });
+    const seasonIds = [...new Set(ownedTeams.map((t) => t.seasonId))];
+
+    for (const seasonId of seasonIds) {
+      const seasonTeams = await this.teamRepository.find({
+        where: { seasonId },
+        relations: { user: true },
+      });
+      // Every team this user owns takes the new name (or, when it is cleared, falls
+      // back to its own) — so judge the whole season as it will be after the save,
+      // including this user's teams against each other.
+      const projected = seasonTeams.map((t) =>
+        t.userId === userId ? { ...t, user: { showdownUsername: nextUsername ?? null } } : t,
+      );
+      for (const team of projected.filter((t) => t.userId === userId)) {
+        const candidate = getEffectiveShowdownUsername(team);
+        if (candidate === null) continue;
+        const conflict = findEffectiveUsernameConflict(projected, candidate, team.id);
+        if (conflict) {
+          throw new ValidationError(
+            `Showdown username "${candidate}" would be used by both "${team.name}" and "${conflict.name}" in that season.`,
+          );
+        }
+      }
+    }
   }
 
   async search(
@@ -80,7 +133,11 @@ export class UserService extends BaseService<User, UserInputDto> {
     const [rows, total] = await queryBuilder.getManyAndCount();
 
     const data = relations
-      ? await hydrateRelations(this.repository, rows.map((r) => r.id), relations)
+      ? await hydrateRelations(
+          this.repository,
+          rows.map((r) => r.id),
+          relations,
+        )
       : rows;
 
     return {

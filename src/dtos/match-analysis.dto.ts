@@ -98,12 +98,34 @@ export class PreviewErrorDto {
 // Player preview
 // ---------------------------------------------------------------------------
 
+/** How a replay player was tied to a season team. */
+export enum PlayerResolution {
+  OWNER_USERNAME = 'OWNER_USERNAME', // the team owner's user.showdownUsername
+  TEAM_USERNAME = 'TEAM_USERNAME', // the team's own showdownUsername (fallback)
+  ROSTER = 'ROSTER', // the player's Pokémon matched this team's draft pool
+  OVERRIDE = 'OVERRIDE', // a moderator's playerOverrides pick
+}
+
+/**
+ * A team a moderator can pick for a player — carried as PLAYER_UNRESOLVED
+ * candidates and, for ROSTER players, as `teamCandidates` to correct the guess.
+ */
+export class TeamCandidate {
+  @Expose() teamId: number;
+  @Expose() teamName: string;
+  @Expose() userId: number | null;
+  @Expose() userDisplayName: string | null;
+}
+
 export class PlayerPreviewDto {
   @Expose() rawShowdownName: string;
   @Expose() userId: number | null;
   @Expose() userDisplayName: string | null;
   @Expose() teamId: number | null;
   @Expose() teamName: string | null;
+  @Expose() resolvedBy: PlayerResolution | null; // null when unresolved
+  @Expose() learnUsername: string | null; // replay name submit will save onto the team, else null
+  @Expose() teamCandidates: TeamCandidate[] | null; // only when resolvedBy === ROSTER
 }
 
 // ---------------------------------------------------------------------------

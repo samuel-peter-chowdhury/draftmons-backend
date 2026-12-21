@@ -96,6 +96,28 @@ import { ManualSubmitInputDto } from '../dtos/manual-submit-input.dto';
  *           type: array
  *           items:
  *             $ref: '#/components/schemas/SubmitGameInput'
+ *         learnedUsernames:
+ *           type: array
+ *           description: >
+ *             Optional. Replay names the preview proposed saving as team Showdown usernames
+ *             (players[].learnUsername). Each is written only if the team is in the match and has
+ *             no effective username, and no other season team uses the name; otherwise skipped
+ *             silently — never an error, never an overwrite.
+ *           items:
+ *             $ref: '#/components/schemas/LearnedUsernameInput'
+ *     LearnedUsernameInput:
+ *       type: object
+ *       required:
+ *         - teamId
+ *         - showdownUsername
+ *       properties:
+ *         teamId:
+ *           type: integer
+ *           example: 9
+ *         showdownUsername:
+ *           type: string
+ *           maxLength: 18
+ *           example: "MistyWaterflower"
  *     ManualStatInput:
  *       type: object
  *       required:
@@ -191,6 +213,15 @@ import { ManualSubmitInputDto } from '../dtos/manual-submit-input.dto';
  *             MANUAL requires at least one game with a strict-majority winner matching winningTeamId.
  *           items:
  *             $ref: '#/components/schemas/ManualGameInput'
+ *         learnedUsernames:
+ *           type: array
+ *           description: >
+ *             Optional. Replay names the preview proposed saving as team Showdown usernames
+ *             (players[].learnUsername). Each is written only if the team is in the match and has
+ *             no effective username, and no other season team uses the name; otherwise skipped
+ *             silently — never an error, never an overwrite.
+ *           items:
+ *             $ref: '#/components/schemas/LearnedUsernameInput'
  */
 
 // Does not extend BaseController — this is a bespoke action controller, not a CRUD resource.
@@ -380,7 +411,9 @@ export class MatchUploadController {
    *     description: >
    *       Narrower counterpart to /analyze for the manual-entry flow. The target match is already
    *       known, so one replay is fetched and parsed and its two players are resolved against that
-   *       match's two teams (via each team owner's showdownUsername, or a playerOverrides pick).
+   *       match's two teams — by each team's effective Showdown username (the owner's
+   *       showdownUsername, else the team's own), then by roster (the player's Pokémon matched
+   *       against each team's draft pool), or by a playerOverrides pick.
    *       Returns the resolved winner/differential/stats for that single game so the moderator can
    *       pre-fill one manual game row. Never writes to the database.
    *     security:

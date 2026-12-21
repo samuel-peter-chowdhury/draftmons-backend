@@ -8,6 +8,8 @@ import {
 } from '../errors';
 import { MatchAnalysisService } from './match-analysis.service';
 import { SubmitInputDto, SubmitGameInputDto, SubmitStatInputDto } from '../dtos/submit-input.dto';
+import { ManualSubmitInputDto } from '../dtos/manual-submit-input.dto';
+import { MatchResultSource } from '../entities/match.entity';
 
 // ---------------------------------------------------------------------------
 // Mock AppDataSource
@@ -29,6 +31,11 @@ const mockManagerMatchRepo = {
   save: jest.fn(),
   update: jest.fn(),
 };
+const mockManagerTeamRepo = {
+  find: jest.fn(),
+  findOne: jest.fn(),
+  update: jest.fn(),
+};
 
 const mockManager = {
   getRepository: jest.fn((entity: any) => {
@@ -37,6 +44,7 @@ const mockManager = {
     if (name === 'Game') return mockManagerGameRepo;
     if (name === 'GameStat') return mockManagerGameStatRepo;
     if (name === 'Match') return mockManagerMatchRepo;
+    if (name === 'Team') return mockManagerTeamRepo;
     return {};
   }),
 };
@@ -192,6 +200,10 @@ beforeEach(() => {
 
   mockManagerMatchRepo.update.mockResolvedValue({ affected: 1 });
   mockManagerMatchRepo.save.mockResolvedValue({});
+
+  mockManagerTeamRepo.find.mockResolvedValue([]);
+  mockManagerTeamRepo.findOne.mockResolvedValue(null);
+  mockManagerTeamRepo.update.mockResolvedValue({ affected: 1 });
 
   // Ensure transaction calls through
   AppDataSource.transaction.mockImplementation(async (cb: (m: any) => Promise<any>) => cb(mockManager));
@@ -673,5 +685,148 @@ describe('MatchAnalysisService.submit — structural sanity checks', () => {
     });
 
     await expect(service.submit(LEAGUE_ID, dto)).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Learned Showdown usernames (DMS-10): written inside the transaction, never thrown
+// ---------------------------------------------------------------------------
+
+const OTHER_TEAM_ID = 900;
+
+/** Season roster as the transaction sees it: TEAM_A/TEAM_B in the match, plus one outsider. */
+function seasonRoster(overrides: Record<number, object> = {}) {
+  return [
+    { ...TEAM_A, userId: null, user: null, showdownUsername: null, ...overrides[TEAM_A_ID] },
+    { ...TEAM_B, userId: null, user: null, showdownUsername: null, ...overrides[TEAM_B_ID] },
+    {
+      id: OTHER_TEAM_ID,
+      name: 'Team Outsider',
+      seasonId: SEASON_ID,
+      userId: null,
+      user: null,
+      showdownUsername: null,
+      ...overrides[OTHER_TEAM_ID],
+    },
+  ];
+}
+
+function setupSubmit(mocks: ReturnType<typeof makeMocks>, roster: unknown[]) {
+  mocks.matchRepo.findOne.mockResolvedValue(MATCH_NO_GAMES);
+  mocks.seasonRepo.findOne.mockResolvedValue(SEASON);
+  mocks.seasonPokemonRepo.find.mockResolvedValue([{ id: SP_1 }, { id: SP_2 }]);
+  mockManagerTeamRepo.find.mockResolvedValue(roster);
+}
+
+async function submitLearning(roster: unknown[], teamId: number, showdownUsername: string) {
+  const mocks = makeMocks();
+  setupSubmit(mocks, roster);
+  const result = await buildService(mocks).submit(
+    LEAGUE_ID,
+    makeDto({ learnedUsernames: [{ teamId, showdownUsername }] }),
+  );
+  return result;
+}
+
+describe('MatchAnalysisService.submit — learned usernames (DMS-10)', () => {
+  it('saves the trimmed name onto an in-match, unclaimed, nameless team', async () => {
+    await submitLearning(seasonRoster(), TEAM_B_ID, '  Stranger ');
+
+    expect(mockManagerTeamRepo.update).toHaveBeenCalledWith(TEAM_B_ID, {
+      showdownUsername: 'Stranger',
+    });
+  });
+
+  it('writes nothing when no learnedUsernames are sent', async () => {
+    const mocks = makeMocks();
+    setupSubmit(mocks, seasonRoster());
+    await buildService(mocks).submit(LEAGUE_ID, makeDto());
+
+    expect(mockManagerTeamRepo.update).not.toHaveBeenCalled();
+  });
+
+  const skipCases: [string, () => unknown[], number][] = [
+    ['the team is not in the match', () => seasonRoster(), OTHER_TEAM_ID],
+    [
+      'the team already has a showdownUsername',
+      () => seasonRoster({ [TEAM_B_ID]: { showdownUsername: 'Existing' } }),
+      TEAM_B_ID,
+    ],
+    [
+      'the team owner has a non-blank username',
+      () => seasonRoster({ [TEAM_B_ID]: { userId: 20, user: { id: 20, showdownUsername: 'Misty' } } }),
+      TEAM_B_ID,
+    ],
+    [
+      'another season team’s effective username has the same toID',
+      () => seasonRoster({ [OTHER_TEAM_ID]: { showdownUsername: 'stranger!' } }),
+      TEAM_B_ID,
+    ],
+  ];
+
+  it.each(skipCases)('skips silently and still saves the games when %s', async (_l, roster, teamId) => {
+    const result = await submitLearning(roster(), teamId, 'Stranger');
+
+    expect(mockManagerTeamRepo.update).not.toHaveBeenCalled();
+    expect(result.games).toHaveLength(2);
+    expect(mockManagerGameRepo.save).toHaveBeenCalledTimes(2);
+  });
+
+  it('writes only the first of two entries for the same team', async () => {
+    const mocks = makeMocks();
+    setupSubmit(mocks, seasonRoster());
+    await buildService(mocks).submit(
+      LEAGUE_ID,
+      makeDto({
+        learnedUsernames: [
+          { teamId: TEAM_B_ID, showdownUsername: 'First' },
+          { teamId: TEAM_B_ID, showdownUsername: 'Second' },
+        ],
+      }),
+    );
+
+    expect(mockManagerTeamRepo.update).toHaveBeenCalledTimes(1);
+    expect(mockManagerTeamRepo.update).toHaveBeenCalledWith(TEAM_B_ID, { showdownUsername: 'First' });
+  });
+});
+
+describe('MatchAnalysisService.submitManual — learned usernames (DMS-10)', () => {
+  function makeManualDto(learnedUsernames: { teamId: number; showdownUsername: string }[]) {
+    return Object.assign(new ManualSubmitInputDto(), {
+      matchId: MATCH_ID,
+      resultSource: MatchResultSource.FORFEIT,
+      confirmOverwrite: false,
+      winningTeamId: TEAM_A_ID,
+      losingTeamId: TEAM_B_ID,
+      games: [],
+      learnedUsernames,
+    });
+  }
+
+  function setupManual(roster: unknown[]) {
+    const mocks = makeMocks();
+    mocks.matchRepo.findOne.mockResolvedValue(MATCH_NO_GAMES);
+    mocks.seasonRepo.findOne.mockResolvedValue(SEASON);
+    mockManagerTeamRepo.find.mockResolvedValue(roster);
+    return buildService(mocks);
+  }
+
+  it('saves the name onto an in-match nameless team', async () => {
+    const service = setupManual(seasonRoster());
+    await service.submitManual(LEAGUE_ID, makeManualDto([{ teamId: TEAM_A_ID, showdownUsername: 'Stranger' }]));
+
+    expect(mockManagerTeamRepo.update).toHaveBeenCalledWith(TEAM_A_ID, { showdownUsername: 'Stranger' });
+  });
+
+  it('skips silently when the team already has a name', async () => {
+    const service = setupManual(seasonRoster({ [TEAM_A_ID]: { showdownUsername: 'Existing' } }));
+    const result = await service.submitManual(
+      LEAGUE_ID,
+      makeManualDto([{ teamId: TEAM_A_ID, showdownUsername: 'Stranger' }]),
+    );
+
+    expect(mockManagerTeamRepo.update).not.toHaveBeenCalled();
+    expect(result.matchId).toBe(MATCH_ID);
+    expect(mockManagerMatchRepo.update).toHaveBeenCalled();
   });
 });
