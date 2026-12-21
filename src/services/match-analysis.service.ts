@@ -1088,19 +1088,35 @@ export class MatchAnalysisService {
       const normalizedName = toID(twoPlayerNames[i]);
       if (!normalizedName) continue;
 
-      for (const team of seasonTeams) {
-        if (usedTeamIds.has(team.id)) continue;
-        const effective = resolveEffectiveShowdownUsername(team);
-        if (effective && toID(effective.name) === normalizedName) {
-          assign(
-            i,
-            team,
-            effective.source === 'OWNER'
-              ? PlayerResolution.OWNER_USERNAME
-              : PlayerResolution.TEAM_USERNAME,
-          );
-          break;
-        }
+      const hits = seasonTeams
+        .filter((team) => !usedTeamIds.has(team.id))
+        .map((team) => ({ team, effective: resolveEffectiveShowdownUsername(team) }))
+        .filter(({ effective }) => effective && toID(effective.name) === normalizedName);
+
+      if (hits.length > 1) {
+        // Writes enforce per-season uniqueness, but data that predates it can still
+        // collide. Never guess between them — let the moderator pick.
+        pushError(
+          `players[${i}].user`,
+          PreviewErrorCode.PLAYER_UNRESOLVED,
+          `Showdown username "${twoPlayerNames[i]}" matches more than one team in ${scopeLabel}: ${hits
+            .map(({ team }) => `"${team.name}"`)
+            .join(', ')}. Pick the right team.`,
+          hits.map(({ team }) => this.toTeamCandidate(team)),
+        );
+        settled.add(i);
+        continue;
+      }
+
+      if (hits.length === 1) {
+        const { team, effective } = hits[0];
+        assign(
+          i,
+          team,
+          effective!.source === 'OWNER'
+            ? PlayerResolution.OWNER_USERNAME
+            : PlayerResolution.TEAM_USERNAME,
+        );
       }
     }
 

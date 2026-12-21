@@ -1368,6 +1368,24 @@ describe('MatchAnalysisService.analyze — effective Showdown username (DMS-10)'
     expect(result.players[0].resolvedBy).toBe('TEAM_USERNAME');
   });
 
+  it('refuses to guess when a replay name matches more than one team', async () => {
+    const mocks = makeMocks();
+    // Legacy data predating the uniqueness rule: an unclaimed team shares TEAM_A's owner name.
+    const clash = unclaimedTeam(300, 'Team Clash', PLAYER_A);
+    setupRosterAnalyze(mocks, [PLAYER_A, PLAYER_B], [], [], [TEAM_A, clash, TEAM_B], []);
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(result.players[0].teamId).toBeNull();
+    const error = unresolvedErrorFor(result.errors, 0) as unknown as {
+      message: string;
+      candidates: { teamId: number }[];
+    };
+    expect(error.message).toContain('matches more than one team');
+    expect(error.candidates.map((c) => c.teamId)).toEqual([TEAM_A.id, clash.id]);
+    expect(result.players[1].resolvedBy).toBe('OWNER_USERNAME');
+  });
+
   it('updates the PLAYER_UNRESOLVED message to mention draft pools', async () => {
     const mocks = makeMocks();
     setupRosterAnalyze(mocks, [PLAYER_A, 'Nobody'], [], [], [TEAM_A], []);

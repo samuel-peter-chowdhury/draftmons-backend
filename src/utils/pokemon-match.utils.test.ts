@@ -49,9 +49,38 @@ describe('matchPokemonInPool', () => {
   });
 
   it('reports every prefix hit when more than one forme matches', () => {
-    const result = match('Necrozma', ['Necrozma-Dawn-Wings', 'Necrozma-Dusk-Mane']);
+    const result = match('Charizard', ['Charizard-Mega-X', 'Charizard-Mega-Y']);
     expect(result.kind).toBe('ambiguous');
     expect(result.kind === 'ambiguous' && result.matches).toHaveLength(2);
+  });
+
+  it('matches every battle-only forme family, including multi-segment suffixes', () => {
+    expect(match('Charizard-Mega-X', ['Charizard'])).toEqual({
+      kind: 'resolved',
+      match: 'Charizard',
+    });
+    expect(match('Darmanitan-Galar-Zen', ['Darmanitan-Galar'])).toEqual({
+      kind: 'resolved',
+      match: 'Darmanitan-Galar',
+    });
+    expect(match('Ogerpon-Wellspring-Tera', ['Ogerpon-Wellspring'])).toEqual({
+      kind: 'resolved',
+      match: 'Ogerpon-Wellspring',
+    });
+    expect(match('Mimikyu-Busted', ['Mimikyu'])).toEqual({ kind: 'resolved', match: 'Mimikyu' });
+  });
+
+  it('never matches a regional or other out-of-battle forme to its base species', () => {
+    expect(match('Ninetales-Alola', ['Ninetales'])).toEqual({ kind: 'none' });
+    expect(match('Ninetales', ['Ninetales-Alola'])).toEqual({ kind: 'none' });
+    expect(match('Tauros-Paldea-Aqua', ['Tauros'])).toEqual({ kind: 'none' });
+    expect(match('Typhlosion-Hisui', ['Typhlosion'])).toEqual({ kind: 'none' });
+    expect(match('Landorus-Therian', ['Landorus'])).toEqual({ kind: 'none' });
+    expect(match('Necrozma', ['Necrozma-Dawn-Wings'])).toEqual({ kind: 'none' });
+  });
+
+  it('does not let a battle forme bridge a regional forme to the base species', () => {
+    expect(match('Darmanitan-Galar-Zen', ['Darmanitan'])).toEqual({ kind: 'none' });
   });
 
   it('reports every exact hit when the pool holds duplicates', () => {

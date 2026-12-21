@@ -40,7 +40,11 @@ export class TeamService extends BaseService<Team, TeamInputDto> {
     relations?: FindOptionsRelations<Team>,
   ): Promise<Team> {
     this.normalizeShowdownUsername(data);
-    const identityChanged = data.showdownUsername !== undefined || data.userId !== undefined;
+    // A season move changes which teams the effective username must be unique among.
+    const identityChanged =
+      data.showdownUsername !== undefined ||
+      data.userId !== undefined ||
+      data.seasonId !== undefined;
     const existing =
       data.logoUrl !== undefined || identityChanged ? await this.findOne(where) : undefined;
 
