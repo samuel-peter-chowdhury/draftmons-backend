@@ -28,7 +28,14 @@ const CLAIMED = {
   user: { id: 20, showdownUsername: 'MistyWaterflower' },
   showdownUsername: null,
 };
-const NAMELESS = { id: 3, name: 'Team Blank', seasonId: 1, userId: null, user: null, showdownUsername: null };
+const NAMELESS = {
+  id: 3,
+  name: 'Team Blank',
+  seasonId: 1,
+  userId: null,
+  user: null,
+  showdownUsername: null,
+};
 const ALL_TEAMS = [UNCLAIMED_NAMED, CLAIMED, NAMELESS];
 
 type WhereArg = { where: { id?: number; seasonId?: number } };
@@ -36,7 +43,9 @@ type TeamFixture = (typeof ALL_TEAMS)[number] | Record<string, unknown>;
 
 function makeService() {
   const teamRepo = {
-    find: jest.fn(async ({ where }: WhereArg) => ALL_TEAMS.filter((t) => t.seasonId === where.seasonId)),
+    find: jest.fn(async ({ where }: WhereArg) =>
+      ALL_TEAMS.filter((t) => t.seasonId === where.seasonId),
+    ),
     findOne: jest.fn(
       async ({ where }: WhereArg): Promise<TeamFixture | null> =>
         ALL_TEAMS.find((t) => t.id === where.id) ?? null,
@@ -74,7 +83,11 @@ describe('TeamService — Showdown username uniqueness (DMS-10)', () => {
   it('allows the same name in a different season', async () => {
     const { service, teamRepo } = makeService();
 
-    await service.create({ name: 'Team New', seasonId: 2, showdownUsername: 'AshKetchum' } as TeamInputDto);
+    await service.create({
+      name: 'Team New',
+      seasonId: 2,
+      showdownUsername: 'AshKetchum',
+    } as TeamInputDto);
 
     expect(teamRepo.save).toHaveBeenCalled();
   });
@@ -91,10 +104,16 @@ describe('TeamService — Showdown username uniqueness (DMS-10)', () => {
     const { service, teamRepo } = makeService();
 
     await service.update({ id: NAMELESS.id }, { showdownUsername: '   ' });
-    expect(teamRepo.update).toHaveBeenLastCalledWith({ id: NAMELESS.id }, { showdownUsername: null });
+    expect(teamRepo.update).toHaveBeenLastCalledWith(
+      { id: NAMELESS.id },
+      { showdownUsername: null },
+    );
 
     await service.update({ id: NAMELESS.id }, { showdownUsername: '  Brock ' });
-    expect(teamRepo.update).toHaveBeenLastCalledWith({ id: NAMELESS.id }, { showdownUsername: 'Brock' });
+    expect(teamRepo.update).toHaveBeenLastCalledWith(
+      { id: NAMELESS.id },
+      { showdownUsername: 'Brock' },
+    );
   });
 
   it('checks the owner’s username when only userId changes', async () => {
@@ -128,7 +147,11 @@ describe('TeamService — Showdown username uniqueness (DMS-10)', () => {
     const { service, teamRepo } = makeService();
 
     await expect(
-      service.create({ name: 'Team New', seasonId: 1, showdownUsername: 'ashketchum' } as TeamInputDto),
+      service.create({
+        name: 'Team New',
+        seasonId: 1,
+        showdownUsername: 'ashketchum',
+      } as TeamInputDto),
     ).rejects.toBeInstanceOf(ValidationError);
     expect(teamRepo.save).not.toHaveBeenCalled();
   });

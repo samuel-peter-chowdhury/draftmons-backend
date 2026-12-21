@@ -9,6 +9,7 @@ import { PaginatedResponse, PaginationOptions, SortOptions } from '../utils/pagi
 import { hydrateRelations } from '../utils/relation-hydration.utils';
 import { Request } from 'express';
 import { ValidationError } from '../errors';
+import { toID } from '../utils/showdown-id.utils';
 import {
   findEffectiveUsernameConflict,
   getEffectiveShowdownUsername,
@@ -35,7 +36,11 @@ export class UserService extends BaseService<User, UserInputDto> {
     relations?: FindOptionsRelations<User>,
   ): Promise<User> {
     if (data.showdownUsername !== undefined) {
-      await this.assertOwnedTeamsKeepUniqueUsernames((await this.findOne(where)).id, data);
+      const current = await this.findOne(where);
+      // Same Showdown identity (case/spacing/punctuation aside) → nothing to re-check.
+      if (toID(data.showdownUsername ?? '') !== toID(current.showdownUsername ?? '')) {
+        await this.assertOwnedTeamsKeepUniqueUsernames(current.id, data.showdownUsername);
+      }
     }
     const oldAvatarUrl =
       data.avatarUrl !== undefined ? (await this.findOne(where)).avatarUrl : undefined;
@@ -54,29 +59,31 @@ export class UserService extends BaseService<User, UserInputDto> {
    */
   private async assertOwnedTeamsKeepUniqueUsernames(
     userId: number,
-    data: Partial<UserInputDto>,
+    nextUsername: string | null | undefined,
   ): Promise<void> {
     const ownedTeams = await this.teamRepository.find({ where: { userId } });
-    for (const team of ownedTeams) {
-      const candidate = getEffectiveShowdownUsername({
-        id: team.id,
-        name: team.name,
-        showdownUsername: team.showdownUsername,
-        user: { showdownUsername: data.showdownUsername },
-      });
-      if (candidate === null) continue;
+    const seasonIds = [...new Set(ownedTeams.map((t) => t.seasonId))];
 
+    for (const seasonId of seasonIds) {
       const seasonTeams = await this.teamRepository.find({
-        where: { seasonId: team.seasonId },
+        where: { seasonId },
         relations: { user: true },
       });
-      // Only other owners' teams can conflict: this user's teams all move to the new name.
-      const others = seasonTeams.filter((t) => t.userId !== userId);
-      const conflict = findEffectiveUsernameConflict(others, candidate);
-      if (conflict) {
-        throw new ValidationError(
-          `Showdown username "${candidate}" is already used by team "${conflict.name}" in that team's season.`,
-        );
+      // Every team this user owns takes the new name (or, when it is cleared, falls
+      // back to its own) — so judge the whole season as it will be after the save,
+      // including this user's teams against each other.
+      const projected = seasonTeams.map((t) =>
+        t.userId === userId ? { ...t, user: { showdownUsername: nextUsername ?? null } } : t,
+      );
+      for (const team of projected.filter((t) => t.userId === userId)) {
+        const candidate = getEffectiveShowdownUsername(team);
+        if (candidate === null) continue;
+        const conflict = findEffectiveUsernameConflict(projected, candidate, team.id);
+        if (conflict) {
+          throw new ValidationError(
+            `Showdown username "${candidate}" would be used by both "${team.name}" and "${conflict.name}" in that season.`,
+          );
+        }
       }
     }
   }

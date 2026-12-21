@@ -79,6 +79,39 @@ describe('matchPokemonInPool', () => {
     expect(match('Necrozma', ['Necrozma-Dawn-Wings'])).toEqual({ kind: 'none' });
   });
 
+  it('matches cosmetic formes of their own species, in either direction', () => {
+    expect(match('Tatsugiri-Droopy', ['Tatsugiri'])).toEqual({
+      kind: 'resolved',
+      match: 'Tatsugiri',
+    });
+    expect(match('Tatsugiri', ['Tatsugiri-Stretchy'])).toEqual({
+      kind: 'resolved',
+      match: 'Tatsugiri-Stretchy',
+    });
+    expect(match('Polteageist-Antique', ['Polteageist'])).toEqual({
+      kind: 'resolved',
+      match: 'Polteageist',
+    });
+    expect(match('Dudunsparce-Three-Segment', ['Dudunsparce'])).toEqual({
+      kind: 'resolved',
+      match: 'Dudunsparce',
+    });
+    expect(match('Flabébé-Blue', ['Flabébé'])).toEqual({ kind: 'resolved', match: 'Flabébé' });
+    expect(match('Pikachu-Alola', ['Pikachu'])).toEqual({ kind: 'resolved', match: 'Pikachu' });
+  });
+
+  it('keeps cosmetic suffixes scoped to their species', () => {
+    // 'White' is cosmetic for Flabébé, not Kyurem; 'Alola' is a Pikachu cap, not a regional pass.
+    expect(match('Kyurem-White', ['Kyurem'])).toEqual({ kind: 'none' });
+    expect(match('Raichu-Alola', ['Raichu'])).toEqual({ kind: 'none' });
+    // 'Original' is cosmetic for Magearna and Pikachu only.
+    expect(match('Magearna-Original', ['Magearna'])).toEqual({
+      kind: 'resolved',
+      match: 'Magearna',
+    });
+    expect(match('Necrozma-Ultra', ['Necrozma'])).toEqual({ kind: 'none' });
+  });
+
   it('does not let a battle forme bridge a regional forme to the base species', () => {
     expect(match('Darmanitan-Galar-Zen', ['Darmanitan'])).toEqual({ kind: 'none' });
   });
