@@ -9,7 +9,7 @@ import {
   ValidationError,
 } from '../errors';
 import { MatchAnalysisService } from './match-analysis.service';
-import { PreviewErrorCode } from '../dtos/match-analysis.dto';
+import { AnalyzeGameInputDto, PreviewErrorCode } from '../dtos/match-analysis.dto';
 import type { ShowdownReplayJson } from './replay-fetcher.service';
 import type { ReplayAnalysis } from '../utils/replay-parser/types';
 
@@ -1228,5 +1228,410 @@ describe('MatchAnalysisService.analyze — stage 5 statelessness (ANLZ-10)', () 
         expect((repo as any)[method]).toBeUndefined();
       }
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Team Showdown usernames, roster detection, forme-prefix matching (DMS-10)
+// ---------------------------------------------------------------------------
+
+type SpFixture = ReturnType<typeof makeSeasonPokemon>;
+
+/** The slice of a seasonPokemonRepo.find() call these tests inspect. */
+type PoolQuery = { where?: { seasonPokemonTeams?: { teamId?: number | { value: number[] } } } };
+
+/** Calls that were the one-query roster-candidate load (teamId is an In([...]) operator). */
+const candidatePoolQueries = (mocks: ReturnType<typeof makeMocks>): PoolQuery[] =>
+  (mocks.seasonPokemonRepo.find.mock.calls as [PoolQuery][])
+    .map(([opts]) => opts)
+    .filter((opts) => typeof opts?.where?.seasonPokemonTeams?.teamId === 'object');
+
+/**
+ * seasonPokemonRepo.find mock that answers by query shape rather than call order:
+ * a single teamId → that team's pool; an In([...]) of teamIds → the union of
+ * those pools (the roster-candidate query); no team filter → the season pool.
+ */
+function mockPools(mocks: ReturnType<typeof makeMocks>, pools: SpFixture[]) {
+  mocks.seasonPokemonRepo.find.mockImplementation(async (opts: PoolQuery) => {
+    const teamFilter = opts?.where?.seasonPokemonTeams?.teamId;
+    if (teamFilter === undefined) return pools;
+    const ids: number[] = typeof teamFilter === 'number' ? [teamFilter] : teamFilter.value;
+    return pools.filter((sp) => sp.seasonPokemonTeams.some((spt) => ids.includes(spt.teamId)));
+  });
+}
+
+/** A replay where each player brought the given Pokémon (each logged as a 0-kill entry). */
+function makeRosterAnalysis(
+  playerNames: [string, string],
+  aPokemon: string[],
+  bPokemon: string[],
+): ReplayAnalysis {
+  const kills = (names: string[]) =>
+    Object.fromEntries(names.map((n) => [n, { direct: 0, passive: 0 }]));
+  return makeStage5Analysis(
+    playerNames,
+    'gen9natdexdraft-001',
+    kills(aPokemon),
+    {},
+    kills(bPokemon),
+    {},
+    playerNames[0],
+    playerNames[1],
+  );
+}
+
+function setupRosterAnalyze(
+  mocks: ReturnType<typeof makeMocks>,
+  playerNames: [string, string],
+  aPokemon: string[],
+  bPokemon: string[],
+  teams: unknown[],
+  pools: SpFixture[],
+) {
+  mocks.seasonRepo.findOne.mockResolvedValue(SEASON);
+  mocks.fetcherService.fetchReplay.mockResolvedValue(makeReplayJson(playerNames));
+  mocks.parserService.parse.mockResolvedValue(makeRosterAnalysis(playerNames, aPokemon, bPokemon));
+  mocks.teamRepo.find.mockResolvedValue(teams);
+  mocks.matchRepo.find.mockResolvedValue([]);
+  mockPools(mocks, pools);
+}
+
+const unclaimedTeam = (id: number, name: string, showdownUsername: string | null = null) => ({
+  id,
+  name,
+  seasonId: 1,
+  userId: null,
+  user: null,
+  showdownUsername,
+  matches: [],
+});
+
+const unresolvedErrorFor = (errors: { field: string; code: string }[], i: number) =>
+  errors.find((e) => e.field === `players[${i}].user` && e.code === PreviewErrorCode.PLAYER_UNRESOLVED);
+
+// Team X drafts Garchomp/Lucario-Mega/Palafin-Hero/Toxapex; Team Y and Z hold the rest.
+const TEAM_X = unclaimedTeam(400, 'Team X');
+const TEAM_Y = unclaimedTeam(500, 'Team Y');
+const TEAM_Z = unclaimedTeam(600, 'Team Z');
+const X_POOL = [
+  makeSeasonPokemon(41, 'Garchomp', TEAM_X.id),
+  makeSeasonPokemon(42, 'Lucario-Mega', TEAM_X.id),
+  makeSeasonPokemon(43, 'Palafin-Hero', TEAM_X.id),
+];
+const Y_POOL = [
+  makeSeasonPokemon(51, 'Gholdengo', TEAM_Y.id),
+  makeSeasonPokemon(52, 'Kingambit', TEAM_Y.id),
+  makeSeasonPokemon(53, 'Dragapult', TEAM_Y.id),
+];
+const Z_POOL = [
+  makeSeasonPokemon(61, 'Toxapex', TEAM_Z.id),
+  makeSeasonPokemon(62, 'Corviknight', TEAM_Z.id),
+];
+
+describe('MatchAnalysisService.analyze — effective Showdown username (DMS-10)', () => {
+  it('resolves a player via an unclaimed team’s own showdownUsername', async () => {
+    const mocks = makeMocks();
+    const named = unclaimedTeam(300, 'Team Unclaimed', 'AshKetchum');
+    setupRosterAnalyze(mocks, [PLAYER_A, PLAYER_B], ['Pikachu'], ['Charizard'], [named, TEAM_B], []);
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(unresolvedErrorFor(result.errors, 0)).toBeUndefined();
+    expect(result.players[0].teamId).toBe(named.id);
+    expect(result.players[0].resolvedBy).toBe('TEAM_USERNAME');
+    expect(result.players[0].learnUsername).toBeNull();
+    expect(result.players[1].resolvedBy).toBe('OWNER_USERNAME');
+  });
+
+  it('prefers the owner’s username over a stale team username', async () => {
+    const mocks = makeMocks();
+    const claimed = { ...TEAM_A, showdownUsername: 'OldName' };
+    setupRosterAnalyze(mocks, [PLAYER_A, 'OldName'], [], [], [claimed, TEAM_B], []);
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(result.players[0].teamId).toBe(claimed.id);
+    expect(result.players[0].resolvedBy).toBe('OWNER_USERNAME');
+    // 'OldName' only matches the outranked team username → unresolved
+    expect(result.players[1].teamId).toBeNull();
+    expect(unresolvedErrorFor(result.errors, 1)).toBeDefined();
+  });
+
+  it('falls back to the team username when the owner’s username is blank', async () => {
+    const mocks = makeMocks();
+    const claimed = { ...TEAM_A, user: { ...USER_A, showdownUsername: '  ' }, showdownUsername: 'AshKetchum' };
+    setupRosterAnalyze(mocks, [PLAYER_A, PLAYER_B], [], [], [claimed, TEAM_B], []);
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(result.players[0].teamId).toBe(claimed.id);
+    expect(result.players[0].resolvedBy).toBe('TEAM_USERNAME');
+  });
+
+  it('updates the PLAYER_UNRESOLVED message to mention draft pools', async () => {
+    const mocks = makeMocks();
+    setupRosterAnalyze(mocks, [PLAYER_A, 'Nobody'], [], [], [TEAM_A], []);
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(unresolvedErrorFor(result.errors, 1)).toMatchObject({
+      message:
+        'No roster team found with a Showdown username matching "Nobody", and no team\'s draft pool matched this player\'s Pokémon.',
+    });
+  });
+});
+
+describe('MatchAnalysisService.analyze — roster detection (DMS-10)', () => {
+  it('assigns an unresolved player to the team whose pool holds most of their Pokémon', async () => {
+    const mocks = makeMocks();
+    // 4 distinct: Garchomp, Lucario (→Lucario-Mega), Palafin (→Palafin-Hero) in X; Toxapex in Z
+    setupRosterAnalyze(
+      mocks,
+      [PLAYER_A, 'Stranger'],
+      ['Pikachu'],
+      ['Garchomp', 'Lucario', 'Palafin', 'Toxapex'],
+      [TEAM_A, TEAM_X, TEAM_Y, TEAM_Z],
+      [...X_POOL, ...Y_POOL, ...Z_POOL],
+    );
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(unresolvedErrorFor(result.errors, 1)).toBeUndefined();
+    expect(result.players[1].teamId).toBe(TEAM_X.id);
+    expect(result.players[1].resolvedBy).toBe('ROSTER');
+    expect(result.players[1].learnUsername).toBe('Stranger');
+    const candidateIds = result.players[1].teamCandidates!.map((c) => c.teamId).sort();
+    // every in-scope team except the one taken by the other player; X itself included
+    expect(candidateIds).toEqual([TEAM_X.id, TEAM_Y.id, TEAM_Z.id].sort());
+    // Stats for that player now resolve against X's pool, forme prefixes included
+    const palafin = result.games[0].stats.find((s) => s.rawName === 'Palafin');
+    expect(palafin!.seasonPokemonId).toBe(43);
+  });
+
+  it('loads every candidate pool in one query', async () => {
+    const mocks = makeMocks();
+    setupRosterAnalyze(
+      mocks,
+      [PLAYER_A, 'Stranger'],
+      [],
+      ['Garchomp', 'Lucario', 'Palafin', 'Toxapex'],
+      [TEAM_A, TEAM_X, TEAM_Y, TEAM_Z],
+      [...X_POOL, ...Y_POOL, ...Z_POOL],
+    );
+
+    await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    const candidateQueries = candidatePoolQueries(mocks);
+    expect(candidateQueries).toHaveLength(1);
+  });
+
+  it('counts Pokémon across every replay in the set', async () => {
+    const mocks = makeMocks();
+    mocks.seasonRepo.findOne.mockResolvedValue(SEASON);
+    mocks.fetcherService.fetchReplay.mockResolvedValue(makeReplayJson([PLAYER_A, 'Stranger']));
+    // game 1: Garchomp + Toxapex; game 2: Lucario + Palafin → 3 of 4 distinct in X
+    mocks.parserService.parse
+      .mockResolvedValueOnce(makeRosterAnalysis([PLAYER_A, 'Stranger'], [], ['Garchomp', 'Toxapex']))
+      .mockResolvedValueOnce(makeRosterAnalysis([PLAYER_A, 'Stranger'], [], ['Lucario', 'Palafin']));
+    mocks.teamRepo.find.mockResolvedValue([TEAM_A, TEAM_X, TEAM_Z]);
+    mocks.matchRepo.find.mockResolvedValue([]);
+    mockPools(mocks, [...X_POOL, ...Z_POOL]);
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(result.players[1].teamId).toBe(TEAM_X.id);
+    expect(result.players[1].resolvedBy).toBe('ROSTER');
+  });
+
+  it('rejects a match of exactly half the player’s Pokémon', async () => {
+    const mocks = makeMocks();
+    setupRosterAnalyze(
+      mocks,
+      [PLAYER_A, 'Stranger'],
+      [],
+      ['Garchomp', 'Lucario', 'Snorlax', 'Ditto'],
+      [TEAM_A, TEAM_X, TEAM_Y],
+      [...X_POOL, ...Y_POOL],
+    );
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(result.players[1].teamId).toBeNull();
+    expect(result.players[1].resolvedBy).toBeNull();
+    expect(unresolvedErrorFor(result.errors, 1)).toBeDefined();
+  });
+
+  it('rejects a tie between the two best teams', async () => {
+    const mocks = makeMocks();
+    setupRosterAnalyze(
+      mocks,
+      [PLAYER_A, 'Stranger'],
+      [],
+      ['Garchomp', 'Lucario', 'Gholdengo', 'Kingambit'],
+      [TEAM_A, TEAM_X, TEAM_Y],
+      [...X_POOL, ...Y_POOL],
+    );
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(result.players[1].teamId).toBeNull();
+    expect(unresolvedErrorFor(result.errors, 1)).toBeDefined();
+  });
+
+  it('never considers teams that already have an effective username', async () => {
+    const mocks = makeMocks();
+    const namedX = { ...TEAM_X, showdownUsername: 'SomeoneElse' };
+    setupRosterAnalyze(
+      mocks,
+      [PLAYER_A, 'Stranger'],
+      [],
+      ['Garchomp', 'Lucario', 'Palafin'],
+      [TEAM_A, namedX, TEAM_Y],
+      [...X_POOL, ...Y_POOL],
+    );
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(result.players[1].teamId).toBeNull();
+    expect(unresolvedErrorFor(result.errors, 1)).toBeDefined();
+  });
+
+  it('gives a contested team to the higher scorer and re-scores the other player', async () => {
+    const mocks = makeMocks();
+    const X_WIDE = [
+      ...X_POOL,
+      makeSeasonPokemon(44, 'Weavile', TEAM_X.id),
+      makeSeasonPokemon(45, 'Hydreigon', TEAM_X.id),
+    ];
+    const Y_OVERLAP = [
+      makeSeasonPokemon(51, 'Gholdengo', TEAM_Y.id),
+      makeSeasonPokemon(54, 'Garchomp', TEAM_Y.id),
+      makeSeasonPokemon(55, 'Palafin', TEAM_Y.id),
+    ];
+    // P0: X 5/5, Y 2/5. P1: X 4/5, Y 3/5 → both best-match X; P0 wins it,
+    // P1 re-scores without X and lands on Y (3 * 2 > 5).
+    setupRosterAnalyze(
+      mocks,
+      ['StrangerA', 'StrangerB'],
+      ['Garchomp', 'Lucario', 'Palafin', 'Weavile', 'Hydreigon'],
+      ['Garchomp', 'Lucario', 'Palafin', 'Weavile', 'Gholdengo'],
+      [TEAM_X, TEAM_Y],
+      [...X_WIDE, ...Y_OVERLAP],
+    );
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(result.players[0].teamId).toBe(TEAM_X.id);
+    expect(result.players[0].resolvedBy).toBe('ROSTER');
+    expect(result.players[1].teamId).toBe(TEAM_Y.id);
+    expect(result.players[1].resolvedBy).toBe('ROSTER');
+    // the other player's roster team is not offered as a correction
+    expect(result.players[1].teamCandidates!.map((c) => c.teamId)).toEqual([TEAM_Y.id]);
+  });
+
+  it('assigns neither player when both tie for the same best team', async () => {
+    const mocks = makeMocks();
+    setupRosterAnalyze(
+      mocks,
+      ['StrangerA', 'StrangerB'],
+      ['Garchomp', 'Lucario'],
+      ['Lucario', 'Palafin'],
+      [TEAM_X, TEAM_Y],
+      [...X_POOL, ...Y_POOL],
+    );
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    expect(result.players[0].teamId).toBeNull();
+    expect(result.players[1].teamId).toBeNull();
+  });
+
+  it('skips the candidate-pool query when every player resolved by username', async () => {
+    const mocks = makeMocks();
+    setupRosterAnalyze(mocks, [PLAYER_A, PLAYER_B], [], [], [TEAM_A, TEAM_B, TEAM_X], X_POOL);
+
+    await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    const candidateQueries = candidatePoolQueries(mocks);
+    expect(candidateQueries).toHaveLength(0);
+  });
+});
+
+describe('MatchAnalysisService.analyze — learned usernames on override (DMS-10)', () => {
+  it('proposes saving the replay name when overriding onto a nameless team', async () => {
+    const mocks = makeMocks();
+    setupRosterAnalyze(mocks, [PLAYER_A, 'Stranger'], [], [], [TEAM_A, TEAM_X], []);
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2], [
+      { playerIndex: 1, teamId: TEAM_X.id },
+    ]);
+
+    expect(result.players[1].resolvedBy).toBe('OVERRIDE');
+    expect(result.players[1].learnUsername).toBe('Stranger');
+    expect(result.players[1].teamCandidates).toBeNull();
+  });
+
+  it('does not propose a name when the overridden team already has one', async () => {
+    const mocks = makeMocks();
+    setupRosterAnalyze(mocks, [PLAYER_A, 'Stranger'], [], [], [TEAM_A, TEAM_B], []);
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2], [
+      { playerIndex: 1, teamId: TEAM_B.id },
+    ]);
+
+    expect(result.players[1].resolvedBy).toBe('OVERRIDE');
+    expect(result.players[1].learnUsername).toBeNull();
+  });
+});
+
+describe('MatchAnalysisService.analyze — forme-prefix stat resolution (DMS-10)', () => {
+  it('resolves a replay’s base forme to the drafted forme', async () => {
+    const mocks = makeMocks();
+    const SP_PALAFIN_HERO_A = makeSeasonPokemon(70, 'Palafin-Hero', TEAM_A.id);
+    const SP_MEWTWO_A = makeSeasonPokemon(71, 'Mewtwo', TEAM_A.id);
+    setupRosterAnalyze(mocks, [PLAYER_A, PLAYER_B], ['Palafin', 'Mew'], [], [TEAM_A, TEAM_B], [
+      SP_PALAFIN_HERO_A,
+      SP_MEWTWO_A,
+    ]);
+
+    const result = await buildService(mocks).analyze(1, [URL_1, URL_2]);
+
+    const palafin = result.games[0].stats.find((s) => s.rawName === 'Palafin');
+    expect(palafin!.seasonPokemonId).toBe(70);
+    expect(palafin!.name).toBe('Palafin-Hero');
+    const mew = result.games[0].stats.find((s) => s.rawName === 'Mew');
+    expect(mew!.seasonPokemonId).toBeNull();
+    expect(
+      result.errors.some(
+        (e) => e.code === PreviewErrorCode.POKEMON_NOT_FOUND && e.message.includes('"Mew"'),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe('MatchAnalysisService.analyzeGame — roster detection scope (DMS-10)', () => {
+  const LEAGUE_ID = 7;
+
+  it('only considers the match’s two teams', async () => {
+    const mocks = makeMocks();
+    // Stranger's Pokémon are all in Y, but Y isn't in the match; X (2/3) is.
+    mocks.matchRepo.findOne.mockResolvedValue({ ...MATCH_1, teams: [TEAM_A, TEAM_X] });
+    mocks.seasonRepo.findOne.mockResolvedValue({ ...SEASON, leagueId: LEAGUE_ID });
+    mocks.fetcherService.fetchReplay.mockResolvedValue(makeReplayJson([PLAYER_A, 'Stranger']));
+    mocks.parserService.parse.mockResolvedValue(
+      makeRosterAnalysis([PLAYER_A, 'Stranger'], [], ['Gholdengo', 'Garchomp', 'Lucario']),
+    );
+    mockPools(mocks, [...X_POOL, ...Y_POOL]);
+
+    const result = await buildService(mocks).analyzeGame(
+      LEAGUE_ID,
+      Object.assign(new AnalyzeGameInputDto(), { matchId: MATCH_1.id, replayUrl: URL_1 }),
+    );
+
+    expect(result.players[1].teamId).toBe(TEAM_X.id);
+    expect(result.players[1].resolvedBy).toBe('ROSTER');
+    expect(result.players[1].teamCandidates!.map((c) => c.teamId)).toEqual([TEAM_X.id]);
+    const [candidateQuery] = candidatePoolQueries(mocks);
+    expect(candidateQuery.where?.seasonPokemonTeams?.teamId).toMatchObject({ value: [TEAM_X.id] });
   });
 });

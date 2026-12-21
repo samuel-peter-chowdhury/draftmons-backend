@@ -33,6 +33,11 @@ export class Team extends BaseApplicationEntity {
   @Column({ type: 'varchar', nullable: true })
   logoUrl: string | null;
 
+  // Fallback identity for replay matching when the team has no owner, or the owner
+  // has no Showdown username. 18 = Showdown's maximum username length.
+  @Column({ type: 'varchar', length: 18, nullable: true })
+  showdownUsername: string | null;
+
   @ManyToOne(() => Season, (season) => season.teams, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'season_id' })
   season: Season;

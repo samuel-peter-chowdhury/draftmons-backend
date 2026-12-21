@@ -3,8 +3,12 @@ import {
   IsArray,
   IsBoolean,
   IsInt,
+  IsNotEmpty,
   IsNumber,
+  IsOptional,
+  IsString,
   IsUrl,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -58,6 +62,22 @@ export class SubmitGameInputDto {
   stats: SubmitStatInputDto[];
 }
 
+/**
+ * A replay name the preview proposed saving as a team's Showdown username (the
+ * team was matched by roster or a manual pick and had no username yet). Shared
+ * with ManualSubmitInputDto. The service re-checks every condition and skips
+ * silently when one fails — it never overwrites an existing name.
+ */
+export class LearnedUsernameInputDto {
+  @IsNumber()
+  teamId: number;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(18)
+  showdownUsername: string;
+}
+
 // ---------------------------------------------------------------------------
 // Top-level DTO — extends BaseInputDto (slim resolved-IDs submit contract D-01)
 // ---------------------------------------------------------------------------
@@ -77,4 +97,10 @@ export class SubmitInputDto extends BaseInputDto {
   @ValidateNested({ each: true })
   @Type(() => SubmitGameInputDto)
   games: SubmitGameInputDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => LearnedUsernameInputDto)
+  learnedUsernames?: LearnedUsernameInputDto[];
 }

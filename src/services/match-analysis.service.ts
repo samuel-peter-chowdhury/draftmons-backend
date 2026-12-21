@@ -1,5 +1,5 @@
 import { Service, Inject } from 'typedi';
-import { FindOptionsRelations, In, Repository } from 'typeorm';
+import { EntityManager, FindOptionsRelations, In, Repository } from 'typeorm';
 import {
   ReplayNotFoundError,
   ReplayPrivateError,
@@ -18,11 +18,13 @@ import {
   MatchPreviewDto,
   PlayerOverrideInputDto,
   PlayerPreviewDto,
+  PlayerResolution,
   PreviewErrorCode,
   PreviewErrorDto,
   StatPreviewDto,
+  TeamCandidate,
 } from '../dtos/match-analysis.dto';
-import { SubmitInputDto } from '../dtos/submit-input.dto';
+import { LearnedUsernameInputDto, SubmitInputDto } from '../dtos/submit-input.dto';
 import { ManualSubmitInputDto } from '../dtos/manual-submit-input.dto';
 import { Season } from '../entities/season.entity';
 import { User } from '../entities/user.entity';
@@ -35,7 +37,12 @@ import { ReplayFetcherService, ShowdownReplayJson } from './replay-fetcher.servi
 import { ReplayParserService } from './replay-parser.service';
 import { ReplayAnalysis } from '../utils/replay-parser/types';
 import { toID } from '../utils/showdown-id.utils';
-import { normalizePokemonName } from '../utils/pokemon-name.utils';
+import { matchPokemonInPool } from '../utils/pokemon-match.utils';
+import {
+  findEffectiveUsernameConflict,
+  getEffectiveShowdownUsername,
+  resolveEffectiveShowdownUsername,
+} from '../utils/team-showdown.utils';
 import AppDataSource from '../config/database.config';
 
 // ---------------------------------------------------------------------------
@@ -53,6 +60,15 @@ interface ResolvedPlayer {
   rawShowdownName: string;
   user: User | null;
   team: Team | null;
+  resolvedBy: PlayerResolution | null;
+  // Only for ROSTER players: the teams a moderator may switch to.
+  teamCandidates: TeamCandidate[] | null;
+}
+
+/** A roster-detection pick: the team a player's Pokémon best matched, and by how many. */
+interface RosterPick {
+  team: Team;
+  score: number;
 }
 
 /** Accumulates a field-level preview error instead of throwing (ANLZ-10 contract). */
@@ -162,7 +178,8 @@ export class MatchAnalysisService {
    * A narrower analyze(): the target match is already known, so instead of
    * resolving the match from scratch across N replays this fetches/parses ONE
    * replay and resolves its two players against that match's two teams (via each
-   * team owner's showdownUsername, or a playerOverrides pick). Reuses the same
+   * team's effective Showdown username, roster detection, or a playerOverrides
+   * pick). Reuses the same
    * fetch/parse, player-resolution, and Pokémon/stat-resolution stages.
    *
    * League scope + match existence are thrown (403/404) — those are not
@@ -196,11 +213,12 @@ export class MatchAnalysisService {
     const playerNames = parsed[0].analysis.playerNames;
     const twoPlayerNames: [string, string] = [playerNames[0] ?? '', playerNames[1] ?? ''];
 
-    const resolved = this.resolvePlayers(
+    const resolved = await this.resolvePlayers(
+      season.id,
       twoPlayerNames,
       matchTeams,
+      parsed,
       dto.playerOverrides ?? [],
-      errors,
       pushError,
       'this match',
     );
@@ -436,6 +454,8 @@ export class MatchAnalysisService {
         resultSource: MatchResultSource.REPLAY,
       });
 
+      await this.applyLearnedUsernames(manager, dto.learnedUsernames, validTeamIds, dto.seasonId);
+
       return savedGames;
     });
 
@@ -667,6 +687,8 @@ export class MatchAnalysisService {
         resultSource: dto.resultSource,
       });
 
+      await this.applyLearnedUsernames(manager, dto.learnedUsernames, validTeamIds, season.id);
+
       return savedGames;
     });
 
@@ -738,6 +760,39 @@ export class MatchAnalysisService {
     }
 
     return { match, season };
+  }
+
+  /**
+   * Saves replay names the preview proposed (learnUsername) as team Showdown
+   * usernames, inside the caller's submit transaction. Each entry is written only
+   * when the team is in the match, has no username of its own, has no owner with
+   * a username, and no other season team already uses that name. Anything else is
+   * skipped silently — this never throws and never overwrites, so the match result
+   * always saves.
+   */
+  private async applyLearnedUsernames(
+    manager: EntityManager,
+    entries: LearnedUsernameInputDto[] | undefined,
+    validTeamIds: Set<number>,
+    seasonId: number,
+  ): Promise<void> {
+    if (!entries?.length) return;
+
+    const teamRepo = manager.getRepository(Team);
+    const seasonTeams = await teamRepo.find({ where: { seasonId }, relations: { user: true } });
+
+    for (const entry of entries) {
+      const name = entry.showdownUsername?.trim();
+      if (!name || !validTeamIds.has(entry.teamId)) continue;
+
+      const team = seasonTeams.find((t) => t.id === entry.teamId);
+      if (!team || team.showdownUsername?.trim() || team.user?.showdownUsername?.trim()) continue;
+      if (findEffectiveUsernameConflict(seasonTeams, name, team.id)) continue;
+
+      await teamRepo.update(team.id, { showdownUsername: name });
+      // Keep the in-memory roster current so a later entry sees this write.
+      team.showdownUsername = name;
+    }
   }
 
   /**
@@ -931,9 +986,16 @@ export class MatchAnalysisService {
       relations: { user: true },
     });
 
-    // Stage 3: resolve each player name to a team, either via a moderator's
-    // direct override or via showdownUsername matching
-    const resolved = this.resolvePlayers(twoPlayerNames, seasonTeams, playerOverrides, errors, pushError);
+    // Stage 3: resolve each player name to a team — a moderator's direct
+    // override, an effective-Showdown-username match, or roster detection
+    const resolved = await this.resolvePlayers(
+      seasonId,
+      twoPlayerNames,
+      seasonTeams,
+      parsed,
+      playerOverrides,
+      pushError,
+    );
 
     // Stage 4: map each resolved player to their team + find the match
     const players = this.buildPlayerDtos(resolved, seasonTeams);
@@ -942,89 +1004,254 @@ export class MatchAnalysisService {
     return { players, matchPreview };
   }
 
-  private resolvePlayers(
+  /**
+   * Resolves the replay's two players to teams in `seasonTeams`, in order:
+   * 1. a moderator's playerOverrides pick (OVERRIDE);
+   * 2. a team whose effective Showdown username matches the replay name
+   *    (OWNER_USERNAME / TEAM_USERNAME — see team-showdown.utils.ts);
+   * 3. roster detection — the player's Pokémon across every parsed replay are
+   *    scored against the draft pools of the remaining teams that have no
+   *    effective username (ROSTER).
+   * Anything still unresolved gets a PLAYER_UNRESOLVED error with candidates.
+   *
+   * Read-only, like the rest of the preview pipeline (ANLZ-10).
+   */
+  private async resolvePlayers(
+    seasonId: number,
     twoPlayerNames: [string, string],
     seasonTeams: Team[],
+    parsed: ParsedReplay[],
     playerOverrides: PlayerOverrideInputDto[],
-    errors: PreviewErrorDto[],
     pushError: PushError,
     // What `seasonTeams` is scoped to, for the override error message — the whole
     // season roster for analyze(), just the two match teams for analyzeGame().
     scopeLabel: string = 'this season',
-  ): ResolvedPlayer[] {
-    const resolved: ResolvedPlayer[] = [];
+  ): Promise<ResolvedPlayer[]> {
     const usedTeamIds = new Set<number>();
+    const resolved: ResolvedPlayer[] = twoPlayerNames.map((rawName) => ({
+      rawShowdownName: rawName,
+      user: null,
+      team: null,
+      resolvedBy: null,
+      teamCandidates: null,
+    }));
+    // Players whose override was rejected already carry an error; they are not
+    // retried by username or roster — the moderator's pick was explicit.
+    const settled = new Set<number>();
 
-    const buildTeamCandidates = () =>
-      seasonTeams
-        .filter((t) => !usedTeamIds.has(t.id))
-        .map((t) => ({
-          teamId: t.id,
-          teamName: t.name,
-          userId: t.user?.id ?? null,
-          userDisplayName: t.user
-            ? [t.user.firstName, t.user.lastName].filter(Boolean).join(' ') || t.user.showdownUsername
-            : null,
-        }));
+    const assign = (i: number, team: Team, resolvedBy: PlayerResolution): void => {
+      usedTeamIds.add(team.id);
+      resolved[i].team = team;
+      resolved[i].user = team.user ?? null;
+      resolved[i].resolvedBy = resolvedBy;
+      settled.add(i);
+    };
 
+    const buildTeamCandidates = (excludeTeamIds: Set<number>): TeamCandidate[] =>
+      seasonTeams.filter((t) => !excludeTeamIds.has(t.id)).map((t) => this.toTeamCandidate(t));
+
+    // Step 1: overrides
     for (let i = 0; i < 2; i++) {
-      const rawName = twoPlayerNames[i];
       const override = playerOverrides.find((o) => o.playerIndex === i);
+      if (!override) continue;
 
-      if (override) {
-        const team = seasonTeams.find((t) => t.id === override.teamId);
+      const team = seasonTeams.find((t) => t.id === override.teamId);
 
-        if (!team) {
-          pushError(
-            `players[${i}].user`,
-            PreviewErrorCode.PLAYER_UNRESOLVED,
-            `Selected team ${override.teamId} does not belong to ${scopeLabel}.`,
-            buildTeamCandidates(),
-          );
-          resolved.push({ rawShowdownName: rawName, user: null, team: null });
-          continue;
-        }
-
-        if (usedTeamIds.has(team.id)) {
-          pushError(
-            `players[${i}].user`,
-            PreviewErrorCode.PLAYER_UNRESOLVED,
-            `Team "${team.name}" is already assigned to the other player in this match.`,
-            buildTeamCandidates(),
-          );
-          resolved.push({ rawShowdownName: rawName, user: null, team: null });
-          continue;
-        }
-
-        usedTeamIds.add(team.id);
-        resolved.push({ rawShowdownName: rawName, user: team.user ?? null, team });
-        continue;
-      }
-
-      const normalizedName = toID(rawName);
-
-      const match = seasonTeams.find(
-        (t) => t.user && toID(t.user.showdownUsername ?? '') === normalizedName && !usedTeamIds.has(t.id),
-      );
-
-      if (match) {
-        usedTeamIds.add(match.id);
-        resolved.push({ rawShowdownName: rawName, user: match.user, team: match });
-      } else {
-        // Candidates: every remaining roster team (owned or unassigned) so a
-        // moderator can resolve the player directly to a team when Showdown-
-        // username matching fails — including teams with no assigned coach.
+      if (!team) {
         pushError(
           `players[${i}].user`,
           PreviewErrorCode.PLAYER_UNRESOLVED,
-          `No roster team found with a coach matching Showdown username "${rawName}".`,
-          buildTeamCandidates(),
+          `Selected team ${override.teamId} does not belong to ${scopeLabel}.`,
+          buildTeamCandidates(usedTeamIds),
         );
-        resolved.push({ rawShowdownName: rawName, user: null, team: null });
+        settled.add(i);
+        continue;
+      }
+
+      if (usedTeamIds.has(team.id)) {
+        pushError(
+          `players[${i}].user`,
+          PreviewErrorCode.PLAYER_UNRESOLVED,
+          `Team "${team.name}" is already assigned to the other player in this match.`,
+          buildTeamCandidates(usedTeamIds),
+        );
+        settled.add(i);
+        continue;
+      }
+
+      assign(i, team, PlayerResolution.OVERRIDE);
+    }
+
+    // Step 2: effective-username match
+    for (let i = 0; i < 2; i++) {
+      if (settled.has(i)) continue;
+      const normalizedName = toID(twoPlayerNames[i]);
+      if (!normalizedName) continue;
+
+      for (const team of seasonTeams) {
+        if (usedTeamIds.has(team.id)) continue;
+        const effective = resolveEffectiveShowdownUsername(team);
+        if (effective && toID(effective.name) === normalizedName) {
+          assign(
+            i,
+            team,
+            effective.source === 'OWNER'
+              ? PlayerResolution.OWNER_USERNAME
+              : PlayerResolution.TEAM_USERNAME,
+          );
+          break;
+        }
       }
     }
 
+    // Step 3: roster detection for whoever is left
+    const pending = [0, 1].filter((i) => !settled.has(i));
+    if (pending.length > 0) {
+      const picks = await this.detectByRoster(
+        seasonId,
+        pending.map((i) => twoPlayerNames[i]),
+        seasonTeams.filter(
+          (t) => !usedTeamIds.has(t.id) && getEffectiveShowdownUsername(t) === null,
+        ),
+        parsed,
+      );
+      pending.forEach((i, k) => {
+        const pick = picks[k];
+        if (pick) assign(i, pick.team, PlayerResolution.ROSTER);
+      });
+    }
+
+    // ROSTER players may switch to any in-scope team except the other player's.
+    for (let i = 0; i < 2; i++) {
+      if (resolved[i].resolvedBy !== PlayerResolution.ROSTER) continue;
+      const otherTeamId = resolved[1 - i].team?.id;
+      resolved[i].teamCandidates = buildTeamCandidates(
+        new Set(otherTeamId !== undefined ? [otherTeamId] : []),
+      );
+    }
+
+    // Step 4: anything not settled is unresolved. Candidates: every remaining
+    // roster team (owned or unassigned), so a moderator can resolve the player
+    // directly to a team — including teams with no assigned coach.
+    for (let i = 0; i < 2; i++) {
+      if (settled.has(i)) continue;
+      pushError(
+        `players[${i}].user`,
+        PreviewErrorCode.PLAYER_UNRESOLVED,
+        `No roster team found with a Showdown username matching "${twoPlayerNames[i]}", and no team's draft pool matched this player's Pokémon.`,
+        buildTeamCandidates(usedTeamIds),
+      );
+    }
+
     return resolved;
+  }
+
+  private toTeamCandidate(t: Team): TeamCandidate {
+    return {
+      teamId: t.id,
+      teamName: t.name,
+      userId: t.user?.id ?? null,
+      userDisplayName: t.user
+        ? [t.user.firstName, t.user.lastName].filter(Boolean).join(' ') || t.user.showdownUsername
+        : null,
+    };
+  }
+
+  /**
+   * Roster detection: scores each player's distinct Pokémon (kills ∪ deaths
+   * across every parsed replay) against each candidate team's draft pool using
+   * the forme-tolerant matcher. A team is picked only when its score is strictly
+   * the best AND covers more than half of the player's Pokémon. When both players
+   * best-match the same team, the strictly higher score keeps it and the other
+   * re-scores without it; equal scores assign neither.
+   *
+   * Returns one pick (or null) per entry of `playerNames`.
+   */
+  private async detectByRoster(
+    seasonId: number,
+    playerNames: string[],
+    candidateTeams: Team[],
+    parsed: ParsedReplay[],
+  ): Promise<(RosterPick | null)[]> {
+    const none = playerNames.map(() => null);
+    if (candidateTeams.length === 0) return none;
+
+    const pokemonByPlayer = playerNames.map((name) => this.collectPlayerPokemon(parsed, name));
+    if (pokemonByPlayer.every((list) => list.length === 0)) return none;
+
+    const poolByTeamId = await this.loadCandidatePools(
+      seasonId,
+      candidateTeams.map((t) => t.id),
+    );
+
+    const pickFor = (k: number, excludeTeamId?: number): RosterPick | null => {
+      const pokemon = pokemonByPlayer[k];
+      const scored = candidateTeams
+        .filter((t) => t.id !== excludeTeamId)
+        .map((team) => {
+          const pool = poolByTeamId.get(team.id) ?? [];
+          const score = pokemon.filter(
+            (name) => matchPokemonInPool(name, pool, (sp) => sp.pokemon.name).kind !== 'none',
+          ).length;
+          return { team, score };
+        })
+        .sort((a, b) => b.score - a.score);
+
+      const [best, runnerUp] = scored;
+      if (!best) return null;
+      if (runnerUp && runnerUp.score === best.score) return null;
+      if (best.score * 2 <= pokemon.length) return null;
+      return best;
+    };
+
+    const picks = playerNames.map((_, k) => pickFor(k));
+
+    if (picks.length === 2 && picks[0] && picks[1] && picks[0].team.id === picks[1].team.id) {
+      if (picks[0].score === picks[1].score) return none;
+      const winner = picks[0].score > picks[1].score ? 0 : 1;
+      const loser = 1 - winner;
+      picks[loser] = pickFor(loser, picks[winner]!.team.id);
+    }
+
+    return picks;
+  }
+
+  /** Distinct Pokémon a player brought (kills ∪ deaths keys) across every parsed replay. */
+  private collectPlayerPokemon(parsed: ParsedReplay[], playerName: string): string[] {
+    const key = toID(playerName);
+    const names = new Set<string>();
+    if (!key) return [];
+    for (const replay of parsed) {
+      for (const [rawPlayer, stats] of Object.entries(replay.analysis.players)) {
+        if (toID(rawPlayer) !== key) continue;
+        Object.keys(stats.kills).forEach((n) => names.add(n));
+        Object.keys(stats.deaths).forEach((n) => names.add(n));
+      }
+    }
+    return [...names];
+  }
+
+  /** Loads every candidate team's draft pool in ONE query, grouped by teamId. */
+  private async loadCandidatePools(
+    seasonId: number,
+    teamIds: number[],
+  ): Promise<Map<number, SeasonPokemon[]>> {
+    const poolByTeamId = new Map<number, SeasonPokemon[]>();
+    const wanted = new Set(teamIds);
+    const pool = await this.seasonPokemonRepo.find({
+      where: { seasonId, seasonPokemonTeams: { teamId: In(teamIds) } },
+      relations: { pokemon: true, seasonPokemonTeams: true },
+      // 'query' strategy, as for every draft-pool load here (Neon egress).
+      relationLoadStrategy: 'query',
+    });
+    for (const sp of pool ?? []) {
+      for (const spt of sp.seasonPokemonTeams ?? []) {
+        if (!wanted.has(spt.teamId)) continue;
+        if (!poolByTeamId.has(spt.teamId)) poolByTeamId.set(spt.teamId, []);
+        poolByTeamId.get(spt.teamId)!.push(sp);
+      }
+    }
+    return poolByTeamId;
   }
 
   private buildPlayerDtos(resolved: ResolvedPlayer[], seasonTeams: Team[]): PlayerPreviewDto[] {
@@ -1036,6 +1263,16 @@ export class MatchAnalysisService {
         r.user ? [r.user.firstName, r.user.lastName].filter(Boolean).join(' ') || null : null;
       dto.teamId = r.team?.id ?? null;
       dto.teamName = r.team?.name ?? null;
+      dto.resolvedBy = r.resolvedBy;
+      dto.teamCandidates = r.teamCandidates;
+      // A team picked by roster or by hand learns the replay name on submit —
+      // but only when it has no effective username to begin with.
+      const learns =
+        (r.resolvedBy === PlayerResolution.ROSTER || r.resolvedBy === PlayerResolution.OVERRIDE) &&
+        r.team !== null &&
+        getEffectiveShowdownUsername(r.team) === null &&
+        toID(r.rawShowdownName) !== '';
+      dto.learnUsername = learns ? r.rawShowdownName : null;
       return dto;
     });
   }
@@ -1216,16 +1453,6 @@ export class MatchAnalysisService {
       const teamId = playerDto?.teamId ?? null;
       const teamPool = teamId !== null ? (pools.poolByTeamId.get(teamId) ?? []) : [];
 
-      // Build a name-key → SeasonPokemon[] map from this team's pool
-      const poolByKey = new Map<string, SeasonPokemon[]>();
-      for (const sp of teamPool) {
-        const key = toID(normalizePokemonName(sp.pokemon.name));
-        if (!poolByKey.has(key)) {
-          poolByKey.set(key, []);
-        }
-        poolByKey.get(key)!.push(sp);
-      }
-
       // Collect all Pokémon names from kills + deaths for this player
       const allPokemonNames = new Set([
         ...Object.keys(playerStats.kills),
@@ -1240,16 +1467,15 @@ export class MatchAnalysisService {
         statDto.indirectKills = playerStats.kills[rawPokeName]?.passive ?? 0;
         statDto.deaths = playerStats.deaths[rawPokeName] ?? 0;
 
-        // Resolve via normalizePokemonName + toID
-        const normalizedKey = toID(normalizePokemonName(rawPokeName));
-        const poolMatches = poolByKey.get(normalizedKey) ?? [];
+        // Exact name first, then a hyphen-boundary forme prefix (Palafin ↔ Palafin-Hero)
+        const poolMatch = matchPokemonInPool(rawPokeName, teamPool, (sp) => sp.pokemon.name);
 
-        if (poolMatches.length === 1) {
-          // Resolved
-          statDto.seasonPokemonId = poolMatches[0].id;
-          statDto.name = poolMatches[0].pokemon.name;
-        } else if (poolMatches.length > 1) {
-          // Ambiguous — 2+ entries for same normalized key
+        if (poolMatch.kind === 'resolved') {
+          statDto.seasonPokemonId = poolMatch.match.id;
+          statDto.name = poolMatch.match.pokemon.name;
+        } else if (poolMatch.kind === 'ambiguous') {
+          // Ambiguous — 2+ pool entries match this name
+          const poolMatches = poolMatch.matches;
           statDto.seasonPokemonId = null;
           statDto.name = null;
           const candidates = poolMatches.map((sp) => ({
