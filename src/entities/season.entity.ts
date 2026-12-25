@@ -41,7 +41,7 @@ export class Season extends BaseApplicationEntity {
   @Column({ default: 3 })
   numberOfGames: number;
 
-  @Column()
+  @Column({ default: 10 })
   numberOfWeeks: number;
 
   @Column()
