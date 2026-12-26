@@ -39,7 +39,15 @@ export class PokemonTypeController extends BaseController<
   protected async getWhere(
     req: Request,
   ): Promise<FindOptionsWhere<PokemonType> | FindOptionsWhere<PokemonType>[] | undefined> {
-    return plainToInstance(PokemonTypeInputDto, req.query, { excludeExtraneousValues: true });
+    const where = plainToInstance(PokemonTypeInputDto, req.query, {
+      excludeExtraneousValues: true,
+    }) as FindOptionsWhere<PokemonType>;
+    // Tera-only types (Stellar) are hidden unless explicitly requested. Read the
+    // raw query: plainToInstance above strips keys that aren't on the DTO.
+    if (req.query.includeTeraOnly === 'true') {
+      return where;
+    }
+    return { ...where, isTeraOnly: false };
   }
 
   protected getBaseRelations(): FindOptionsRelations<PokemonType> | undefined {
@@ -84,6 +92,10 @@ export class PokemonTypeController extends BaseController<
    *           type: string
    *           description: Color associated with this type (hex code)
    *           example: "#F8D030"
+   *         isTeraOnly:
+   *           type: boolean
+   *           description: Tera-only type (Stellar). Hidden from GET /api/pokemon-type unless includeTeraOnly=true.
+   *           example: false
    *         isActive:
    *           type: boolean
    *           description: Whether the Pokemon type is currently active
@@ -196,6 +208,12 @@ export class PokemonTypeController extends BaseController<
    *           type: boolean
    *           default: false
    *         description: Include full type details (moves, Pokemon, and type effectiveness)
+   *       - in: query
+   *         name: includeTeraOnly
+   *         schema:
+   *           type: boolean
+   *           default: false
+   *         description: Also return tera-only types (Stellar), which are excluded by default
    *     responses:
    *       200:
    *         description: List of Pokemon types retrieved successfully

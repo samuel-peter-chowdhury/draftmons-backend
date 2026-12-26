@@ -1,10 +1,11 @@
 import { Expose, Type } from 'class-transformer';
 import { BaseOutputDto, BaseInputDto } from './base.dto';
-import { IsNumber, IsOptional, IsString } from 'class-validator';
+import { IsEnum, IsInt, IsNumber, IsOptional, IsString, Min } from 'class-validator';
 import { PokemonOutputDto } from './pokemon.dto';
 import { GameStatOutputDto } from './game-stat.dto';
 import { SeasonOutputDto } from './season.dto';
 import { SeasonPokemonTeamOutputDto } from './season-pokemon-team.dto';
+import { TeraEligibility } from '../entities/season-pokemon.entity';
 
 export class SeasonPokemonOutputDto extends BaseOutputDto {
   @Expose()
@@ -18,6 +19,12 @@ export class SeasonPokemonOutputDto extends BaseOutputDto {
 
   @Expose()
   pointValue: number;
+
+  @Expose()
+  teraEligibility: TeraEligibility;
+
+  @Expose()
+  teraPointValue: number | null;
 
   @Expose({ groups: ['seasonPokemon.full'] })
   @Type(() => SeasonOutputDto)
@@ -54,4 +61,16 @@ export class SeasonPokemonInputDto extends BaseInputDto {
   @IsOptional()
   @IsNumber()
   pointValue: number;
+
+  @Expose()
+  @IsOptional()
+  @IsEnum(TeraEligibility)
+  teraEligibility?: TeraEligibility;
+
+  // Custom captain price (the captain's full price). null clears it.
+  @Expose()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  teraPointValue?: number | null;
 }

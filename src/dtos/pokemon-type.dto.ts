@@ -12,6 +12,9 @@ export class PokemonTypeOutputDto extends BaseOutputDto {
   @Expose()
   color: string;
 
+  @Expose()
+  isTeraOnly: boolean;
+
   @Expose({ groups: ['pokemonType.full'] })
   @Type(() => MoveOutputDto)
   moves: MoveOutputDto[];

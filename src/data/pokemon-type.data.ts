@@ -17,4 +17,5 @@ export const pokemonTypeData = [
   { id: 16, name: 'Dark', color: '#705746' },
   { id: 17, name: 'Steel', color: '#b7b7ce' },
   { id: 18, name: 'Fairy', color: '#d685ad' },
+  { id: 19, name: 'Stellar', color: '#40b5a5', isTeraOnly: true },
 ];

@@ -1,6 +1,7 @@
 import { ArrayMaxSize, IsArray, IsInt, IsNumber, IsOptional, IsString, ValidateNested } from 'class-validator';
 import { Expose, Transform, Type } from 'class-transformer';
 import { BaseInputDto } from './base.dto';
+import { TeraEligibility } from '../entities/season-pokemon.entity';
 
 // ---------------------------------------------------------------------------
 // Error codes — string-valued, kept separate from PreviewErrorCode (D-09).
@@ -11,6 +12,9 @@ import { BaseInputDto } from './base.dto';
 export enum BulkUpsertErrorCode {
   POKEMON_NOT_FOUND = 'POKEMON_NOT_FOUND',
   INVALID_POINT_VALUE = 'INVALID_POINT_VALUE',
+  // Tera Captain columns (optional per entry).
+  INVALID_TERA_ELIGIBILITY = 'INVALID_TERA_ELIGIBILITY',
+  INVALID_TERA_POINT_VALUE = 'INVALID_TERA_POINT_VALUE',
 }
 
 export enum BulkUpsertEntryStatus {
@@ -41,6 +45,16 @@ export class BulkUpsertEntryInputDto {
   @IsOptional()
   @IsInt()
   pointValue?: number;
+
+  // Optional tera columns. Deliberately loose (@IsOptional() only, no
+  // @IsEnum/@IsInt and no null→undefined @Transform): an absent key leaves the
+  // column untouched, null resets it, and any other bad value must reach the
+  // service so it fails *that entry* with INVALID_TERA_*, not the whole batch.
+  @IsOptional()
+  teraEligibility?: TeraEligibility | null;
+
+  @IsOptional()
+  teraPointValue?: number | null;
 }
 
 export class BulkUpsertInputDto extends BaseInputDto {
@@ -66,6 +80,8 @@ export class BulkUpsertInputDto extends BaseInputDto {
 export class BulkUpsertEntryResultDto {
   @Expose() name: string;
   @Expose() pointValue: number | undefined;
+  @Expose() teraEligibility?: TeraEligibility | null;
+  @Expose() teraPointValue?: number | null;
   @Expose() status: BulkUpsertEntryStatus;
   @Expose() code?: BulkUpsertErrorCode;
   @Expose() message?: string;

@@ -107,7 +107,9 @@ export class SeasonPokemonController extends BaseController<
   protected async getWhere(
     req: Request,
   ): Promise<FindOptionsWhere<SeasonPokemon> | FindOptionsWhere<SeasonPokemon>[] | undefined> {
-    return plainToInstance(SeasonPokemonInputDto, req.query, { excludeExtraneousValues: true });
+    return plainToInstance(SeasonPokemonInputDto, req.query, {
+      excludeExtraneousValues: true,
+    }) as FindOptionsWhere<SeasonPokemon>;
   }
 
   protected getBaseRelations(): FindOptionsRelations<SeasonPokemon> | undefined {
@@ -146,7 +148,7 @@ export class SeasonPokemonController extends BaseController<
         abilities: true,
         generation: true,
       },
-      seasonPokemonTeams: { team: true },
+      seasonPokemonTeams: { team: true, teraTypes: true },
       gameStats: true,
     };
   }
@@ -191,6 +193,16 @@ export class SeasonPokemonController extends BaseController<
    *           nullable: true
    *           description: Point value of this pokemon in the season
    *           example: 10
+   *         teraEligibility:
+   *           type: string
+   *           enum: [DEFAULT, ALLOWED, BANNED]
+   *           description: Per-pokemon tera eligibility override (DEFAULT follows the season's mode)
+   *           example: "DEFAULT"
+   *         teraPointValue:
+   *           type: integer
+   *           nullable: true
+   *           description: Custom captain price (the captain's full price); null uses the season formula
+   *           example: 16
    *         isActive:
    *           type: boolean
    *           description: Whether the season pokemon entry is currently active
@@ -256,6 +268,16 @@ export class SeasonPokemonController extends BaseController<
    *           description: Point value of this pokemon in the season
    *           example: 10
    *           minimum: 0
+   *         teraEligibility:
+   *           type: string
+   *           enum: [DEFAULT, ALLOWED, BANNED]
+   *           description: Per-pokemon tera eligibility override (DEFAULT follows the season's mode)
+   *           example: "DEFAULT"
+   *         teraPointValue:
+   *           type: integer
+   *           nullable: true
+   *           description: Custom captain price (the captain's full price); null uses the season formula
+   *           example: 16
    *
    *     SeasonPokemonUpdateInput:
    *       type: object
@@ -282,6 +304,16 @@ export class SeasonPokemonController extends BaseController<
    *           description: Point value of this pokemon in the season
    *           example: 10
    *           minimum: 0
+   *         teraEligibility:
+   *           type: string
+   *           enum: [DEFAULT, ALLOWED, BANNED]
+   *           description: Per-pokemon tera eligibility override (DEFAULT follows the season's mode)
+   *           example: "DEFAULT"
+   *         teraPointValue:
+   *           type: integer
+   *           nullable: true
+   *           description: Custom captain price (the captain's full price); null uses the season formula
+   *           example: 16
    */
 
   /**
