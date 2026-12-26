@@ -104,6 +104,7 @@ export class TeamController extends BaseController<Team, TeamInputDto, TeamOutpu
             generation: true,
           },
         },
+        teraTypes: true,
       },
       user: true,
     };

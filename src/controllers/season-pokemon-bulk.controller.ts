@@ -27,6 +27,21 @@ import { BulkUpsertInputDto } from '../dtos/season-pokemon-bulk.dto';
  *             Tier point value, 0..season.maxPointValue inclusive. 0 means "Unassigned".
  *             Missing/blank is a per-entry validation failure, not a whole-request 400.
  *           example: 10
+ *         teraEligibility:
+ *           type: string
+ *           nullable: true
+ *           enum: [DEFAULT, ALLOWED, BANNED]
+ *           description: >
+ *             Optional. Absent leaves the stored override untouched; null resets it to DEFAULT.
+ *             Any other value fails the entry with INVALID_TERA_ELIGIBILITY.
+ *           example: ALLOWED
+ *         teraPointValue:
+ *           type: integer
+ *           nullable: true
+ *           description: >
+ *             Optional custom captain price. Absent leaves it untouched; null clears it.
+ *             A non-integer or negative value fails the entry with INVALID_TERA_POINT_VALUE.
+ *           example: 16
  *     BulkUpsertInput:
  *       type: object
  *       required:
@@ -55,13 +70,21 @@ import { BulkUpsertInputDto } from '../dtos/season-pokemon-bulk.dto';
  *           type: integer
  *           nullable: true
  *           example: 15
+ *         teraEligibility:
+ *           type: string
+ *           nullable: true
+ *           description: Echoed when the entry carried it.
+ *         teraPointValue:
+ *           type: integer
+ *           nullable: true
+ *           description: Echoed when the entry carried it.
  *         status:
  *           type: string
  *           enum: [success, failure]
  *           example: success
  *         code:
  *           type: string
- *           enum: [POKEMON_NOT_FOUND, INVALID_POINT_VALUE]
+ *           enum: [POKEMON_NOT_FOUND, INVALID_POINT_VALUE, INVALID_TERA_ELIGIBILITY, INVALID_TERA_POINT_VALUE]
  *           description: Present only when status is "failure".
  *           example: POKEMON_NOT_FOUND
  *         message:

@@ -57,7 +57,7 @@ export class SeasonPokemonTeamController extends BaseController<
   }
 
   protected getBaseRelations(): FindOptionsRelations<SeasonPokemonTeam> | undefined {
-    return undefined;
+    return { teraTypes: true };
   }
 
   protected getLeagueScopeWhere(req: Request): FindOptionsWhere<SeasonPokemonTeam> | undefined {
@@ -108,6 +108,7 @@ export class SeasonPokemonTeamController extends BaseController<
         },
       },
       team: true,
+      teraTypes: true,
     };
   }
 
@@ -141,6 +142,15 @@ export class SeasonPokemonTeamController extends BaseController<
    *           type: integer
    *           description: ID of the associated team
    *           example: 3
+   *         isTeraCaptain:
+   *           type: boolean
+   *           description: Whether this roster row is a Tera Captain
+   *           example: true
+   *         teraTypes:
+   *           type: array
+   *           description: The captain's tera types (empty for non-captains)
+   *           items:
+   *             $ref: '#/components/schemas/PokemonType'
    *         isActive:
    *           type: boolean
    *           description: Whether the assignment is currently active
@@ -184,6 +194,18 @@ export class SeasonPokemonTeamController extends BaseController<
    *           description: ID of the associated team
    *           example: 3
    *           minimum: 1
+   *         isTeraCaptain:
+   *           type: boolean
+   *           description: >
+   *             Make this row a Tera Captain (validated against the season's tera rules) or
+   *             turn it off (false also clears its tera types).
+   *           example: true
+   *         teraTypeIds:
+   *           type: array
+   *           description: Tera type ids for a captain (at least one). Absent keeps the stored types.
+   *           items:
+   *             type: integer
+   *           example: [18]
    *
    *     SeasonPokemonTeamUpdateInput:
    *       type: object
@@ -198,6 +220,18 @@ export class SeasonPokemonTeamController extends BaseController<
    *           description: ID of the associated team
    *           example: 3
    *           minimum: 1
+   *         isTeraCaptain:
+   *           type: boolean
+   *           description: >
+   *             Make this row a Tera Captain (validated against the season's tera rules) or
+   *             turn it off (false also clears its tera types).
+   *           example: true
+   *         teraTypeIds:
+   *           type: array
+   *           description: Tera type ids for a captain (at least one). Absent keeps the stored types.
+   *           items:
+   *             type: integer
+   *           example: [18]
    */
 
   /**

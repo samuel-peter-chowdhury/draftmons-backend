@@ -12,6 +12,9 @@ export class PokemonType extends BaseApplicationEntity {
   @Column({ unique: true })
   color: string;
 
+  @Column({ default: false })
+  isTeraOnly: boolean;
+
   @OneToMany(() => Move, (move) => move.pokemonType)
   moves: Move[];
 

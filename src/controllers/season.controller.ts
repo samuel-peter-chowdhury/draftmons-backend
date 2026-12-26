@@ -34,12 +34,15 @@ export class SeasonController extends BaseController<Season, SeasonInputDto, Sea
   protected async getWhere(
     req: Request,
   ): Promise<FindOptionsWhere<Season> | FindOptionsWhere<Season>[] | undefined> {
-    return plainToInstance(SeasonInputDto, req.query, { excludeExtraneousValues: true });
+    return plainToInstance(SeasonInputDto, req.query, {
+      excludeExtraneousValues: true,
+    }) as FindOptionsWhere<Season>;
   }
 
   protected getBaseRelations(): FindOptionsRelations<Season> | undefined {
     return {
-      generation: true
+      generation: true,
+      teraBannedTypes: true,
     };
   }
 
@@ -59,6 +62,7 @@ export class SeasonController extends BaseController<Season, SeasonInputDto, Sea
   protected getFullRelations(): FindOptionsRelations<Season> | undefined {
     return {
       generation: true,
+      teraBannedTypes: true,
       teams: {
         user: true,
       },
@@ -121,6 +125,49 @@ export class SeasonController extends BaseController<Season, SeasonInputDto, Sea
    *           type: integer
    *           description: Best-of-X format — must be a positive odd number (1-9). Defaults to 3.
    *           example: 3
+   *         teraEnabled:
+   *           type: boolean
+   *           description: Whether Tera Captains are enabled. Only allowed for SV or Nat Dex seasons.
+   *           example: true
+   *         teraEligibilityMode:
+   *           type: string
+   *           enum: [OPEN, MAX_POINTS, CUSTOM_LIST]
+   *           description: How a pokemon with the DEFAULT override resolves its tera eligibility
+   *           example: "MAX_POINTS"
+   *         teraMaxPointValue:
+   *           type: integer
+   *           nullable: true
+   *           description: Highest tier that may tera under MAX_POINTS (required for that mode)
+   *           example: 10
+   *         teraMaxCaptains:
+   *           type: integer
+   *           nullable: true
+   *           description: Max active tera captains per team (null = unlimited)
+   *           example: 2
+   *         teraMaxTypesPerCaptain:
+   *           type: integer
+   *           nullable: true
+   *           description: Max tera types per captain (null = any number)
+   *           example: 1
+   *         teraCostMode:
+   *           type: string
+   *           enum: [NONE, MULTIPLIER, FLAT_ADD]
+   *           description: How the captain price is derived from the base price
+   *           example: "MULTIPLIER"
+   *         teraCostValue:
+   *           type: number
+   *           nullable: true
+   *           description: Multiplier or flat amount for teraCostMode (required unless NONE)
+   *           example: 1.5
+   *         teraExtraTypeCost:
+   *           type: integer
+   *           description: Extra points per tera type beyond the first
+   *           example: 0
+   *         teraBannedTypes:
+   *           type: array
+   *           description: Tera types no captain may use this season
+   *           items:
+   *             $ref: '#/components/schemas/PokemonType'
    *         leagueId:
    *           type: integer
    *           description: ID of the associated league
@@ -213,6 +260,50 @@ export class SeasonController extends BaseController<Season, SeasonInputDto, Sea
    *           example: 3
    *           minimum: 1
    *           maximum: 9
+   *         teraEnabled:
+   *           type: boolean
+   *           description: Whether Tera Captains are enabled. Only allowed for SV or Nat Dex seasons.
+   *           example: true
+   *         teraEligibilityMode:
+   *           type: string
+   *           enum: [OPEN, MAX_POINTS, CUSTOM_LIST]
+   *           description: How a pokemon with the DEFAULT override resolves its tera eligibility
+   *           example: "MAX_POINTS"
+   *         teraMaxPointValue:
+   *           type: integer
+   *           nullable: true
+   *           description: Highest tier that may tera under MAX_POINTS (required for that mode)
+   *           example: 10
+   *         teraMaxCaptains:
+   *           type: integer
+   *           nullable: true
+   *           description: Max active tera captains per team (null = unlimited)
+   *           example: 2
+   *         teraMaxTypesPerCaptain:
+   *           type: integer
+   *           nullable: true
+   *           description: Max tera types per captain (null = any number)
+   *           example: 1
+   *         teraCostMode:
+   *           type: string
+   *           enum: [NONE, MULTIPLIER, FLAT_ADD]
+   *           description: How the captain price is derived from the base price
+   *           example: "MULTIPLIER"
+   *         teraCostValue:
+   *           type: number
+   *           nullable: true
+   *           description: Multiplier or flat amount for teraCostMode (required unless NONE)
+   *           example: 1.5
+   *         teraExtraTypeCost:
+   *           type: integer
+   *           description: Extra points per tera type beyond the first
+   *           example: 0
+   *         teraBannedTypeIds:
+   *           type: array
+   *           description: Ids of the tera types banned this season (replaces the stored set)
+   *           items:
+   *             type: integer
+   *           example: [19]
    *         leagueId:
    *           type: integer
    *           description: ID of the associated league
@@ -261,6 +352,50 @@ export class SeasonController extends BaseController<Season, SeasonInputDto, Sea
    *           example: 3
    *           minimum: 1
    *           maximum: 9
+   *         teraEnabled:
+   *           type: boolean
+   *           description: Whether Tera Captains are enabled. Only allowed for SV or Nat Dex seasons.
+   *           example: true
+   *         teraEligibilityMode:
+   *           type: string
+   *           enum: [OPEN, MAX_POINTS, CUSTOM_LIST]
+   *           description: How a pokemon with the DEFAULT override resolves its tera eligibility
+   *           example: "MAX_POINTS"
+   *         teraMaxPointValue:
+   *           type: integer
+   *           nullable: true
+   *           description: Highest tier that may tera under MAX_POINTS (required for that mode)
+   *           example: 10
+   *         teraMaxCaptains:
+   *           type: integer
+   *           nullable: true
+   *           description: Max active tera captains per team (null = unlimited)
+   *           example: 2
+   *         teraMaxTypesPerCaptain:
+   *           type: integer
+   *           nullable: true
+   *           description: Max tera types per captain (null = any number)
+   *           example: 1
+   *         teraCostMode:
+   *           type: string
+   *           enum: [NONE, MULTIPLIER, FLAT_ADD]
+   *           description: How the captain price is derived from the base price
+   *           example: "MULTIPLIER"
+   *         teraCostValue:
+   *           type: number
+   *           nullable: true
+   *           description: Multiplier or flat amount for teraCostMode (required unless NONE)
+   *           example: 1.5
+   *         teraExtraTypeCost:
+   *           type: integer
+   *           description: Extra points per tera type beyond the first
+   *           example: 0
+   *         teraBannedTypeIds:
+   *           type: array
+   *           description: Ids of the tera types banned this season (replaces the stored set)
+   *           items:
+   *             type: integer
+   *           example: [19]
    *         leagueId:
    *           type: integer
    *           description: ID of the associated league

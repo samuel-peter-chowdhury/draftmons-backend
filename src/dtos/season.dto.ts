@@ -1,13 +1,25 @@
 import { Expose, Type } from 'class-transformer';
 import { BaseOutputDto, BaseInputDto } from './base.dto';
-import { IsBoolean, IsEnum, IsInt, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
+import {
+  ArrayUnique,
+  IsArray,
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from 'class-validator';
 import { IsOdd } from '../validators/is-odd.validator';
 import { LeagueOutputDto } from './league.dto';
 import { SeasonPokemonOutputDto } from './season-pokemon.dto';
 import { TeamOutputDto } from './team.dto';
 import { WeekOutputDto } from './week.dto';
-import { SeasonStatus } from '../entities/season.entity';
+import { SeasonStatus, TeraCostMode, TeraEligibilityMode } from '../entities/season.entity';
 import { GenerationOutputDto } from './generation.dto';
+import { PokemonTypeOutputDto } from './pokemon-type.dto';
 
 export class SeasonOutputDto extends BaseOutputDto {
   @Expose()
@@ -41,10 +53,38 @@ export class SeasonOutputDto extends BaseOutputDto {
   allowMultiTeamPokemon: boolean;
 
   @Expose()
+  teraEnabled: boolean;
+
+  @Expose()
+  teraEligibilityMode: TeraEligibilityMode;
+
+  @Expose()
+  teraMaxPointValue: number | null;
+
+  @Expose()
+  teraMaxCaptains: number | null;
+
+  @Expose()
+  teraMaxTypesPerCaptain: number | null;
+
+  @Expose()
+  teraCostMode: TeraCostMode;
+
+  @Expose()
+  teraCostValue: number | null;
+
+  @Expose()
+  teraExtraTypeCost: number;
+
+  @Expose()
   leagueId: number;
 
   @Expose()
   generationId: number;
+
+  @Expose()
+  @Type(() => PokemonTypeOutputDto)
+  teraBannedTypes: PokemonTypeOutputDto[];
 
   @Expose({ groups: ['season.full'] })
   @Type(() => LeagueOutputDto)
@@ -115,6 +155,62 @@ export class SeasonInputDto extends BaseInputDto {
   @Expose()
   @IsBoolean()
   allowMultiTeamPokemon: boolean;
+
+  @Expose()
+  @IsOptional()
+  @IsBoolean()
+  teraEnabled?: boolean;
+
+  @Expose()
+  @IsOptional()
+  @IsEnum(TeraEligibilityMode)
+  teraEligibilityMode?: TeraEligibilityMode;
+
+  // @IsOptional() skips validation for both null and undefined, so null
+  // ("no limit" / "not set") is accepted on every nullable tera field.
+  @Expose()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  teraMaxPointValue?: number | null;
+
+  @Expose()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  teraMaxCaptains?: number | null;
+
+  @Expose()
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  teraMaxTypesPerCaptain?: number | null;
+
+  @Expose()
+  @IsOptional()
+  @IsEnum(TeraCostMode)
+  teraCostMode?: TeraCostMode;
+
+  @Expose()
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  teraCostValue?: number | null;
+
+  @Expose()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  teraExtraTypeCost?: number;
+
+  // Not @Expose()d: getWhere() builds a TypeORM filter from this DTO with
+  // excludeExtraneousValues, and a non-column key there throws even when
+  // undefined. The validation middleware does not rely on @Expose.
+  @IsOptional()
+  @IsArray()
+  @IsInt({ each: true })
+  @ArrayUnique()
+  teraBannedTypeIds?: number[];
 
   @Expose()
   @IsNumber()

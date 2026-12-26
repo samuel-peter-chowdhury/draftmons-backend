@@ -5,6 +5,12 @@ import { GameStat } from './game-stat.entity';
 import { BaseApplicationEntity } from './base-application.entity';
 import { SeasonPokemonTeam } from './season-pokemon-team.entity';
 
+export enum TeraEligibility {
+  DEFAULT = 'DEFAULT',
+  ALLOWED = 'ALLOWED',
+  BANNED = 'BANNED',
+}
+
 @Entity('season_pokemon')
 @Unique(['seasonId', 'pokemonId'])
 export class SeasonPokemon extends BaseApplicationEntity {
@@ -19,6 +25,16 @@ export class SeasonPokemon extends BaseApplicationEntity {
 
   @Column({ nullable: true })
   pointValue: number;
+
+  @Column({
+    type: 'enum',
+    enum: TeraEligibility,
+    default: TeraEligibility.DEFAULT,
+  })
+  teraEligibility: TeraEligibility;
+
+  @Column({ type: 'int', nullable: true })
+  teraPointValue: number | null;
 
   @ManyToOne(() => Season, (season) => season.seasonPokemon, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'season_id' })

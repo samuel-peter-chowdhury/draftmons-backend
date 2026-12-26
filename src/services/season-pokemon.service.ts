@@ -1,4 +1,4 @@
-import { SeasonPokemon } from '../entities/season-pokemon.entity';
+import { SeasonPokemon, TeraEligibility } from '../entities/season-pokemon.entity';
 import { Season } from '../entities/season.entity';
 import { Pokemon } from '../entities/pokemon.entity';
 import { BaseService } from './base.service';
@@ -22,6 +22,13 @@ import {
 } from '../utils/pokemon-search.utils';
 import { hydrateRelations } from '../utils/relation-hydration.utils';
 import AppDataSource from '../config/database.config';
+
+interface BulkPersistRow {
+  pokemonId: number;
+  pointValue: number;
+  teraEligibility?: TeraEligibility;
+  teraPointValue?: number | null;
+}
 
 @Service()
 export class SeasonPokemonService extends BaseService<SeasonPokemon, SeasonPokemonInputDto> {
@@ -61,14 +68,17 @@ export class SeasonPokemonService extends BaseService<SeasonPokemon, SeasonPokem
 
     // ---- VALIDATION PASS (accumulate, never throw for per-entry issues) ----
     const results: BulkUpsertEntryResultDto[] = [];
-    // pokemonId -> pointValue to persist; later entries overwrite earlier
-    // ones so "last one wins" for duplicate names (D-07).
-    const toPersist = new Map<number, number>();
+    // pokemonId -> row to persist; later entries overwrite earlier ones so
+    // "last one wins" for duplicate names (D-07) — wholesale, so only the
+    // tera keys the last entry carries are written.
+    const toPersist = new Map<number, BulkPersistRow>();
 
     for (const entry of dto.entries) {
       const result = new BulkUpsertEntryResultDto();
       result.name = entry.name;
       result.pointValue = entry.pointValue;
+      if (entry.teraEligibility !== undefined) result.teraEligibility = entry.teraEligibility;
+      if (entry.teraPointValue !== undefined) result.teraPointValue = entry.teraPointValue;
 
       const pokemon = await this.pokemonRepository
         .createQueryBuilder('pokemon')
@@ -100,29 +110,70 @@ export class SeasonPokemonService extends BaseService<SeasonPokemon, SeasonPokem
         continue;
       }
 
+      // Tera columns: an absent key leaves the column untouched, null resets
+      // it. A bad tera value fails the whole entry (nothing from it persists).
+      const row: BulkPersistRow = { pokemonId: pokemon.id, pointValue: pointValue as number };
+
+      if (entry.teraEligibility !== undefined) {
+        const raw = entry.teraEligibility as unknown;
+        const normalized = typeof raw === 'string' ? raw.trim().toUpperCase() : raw;
+        if (raw === null) {
+          row.teraEligibility = TeraEligibility.DEFAULT;
+        } else if (Object.values(TeraEligibility).includes(normalized as TeraEligibility)) {
+          row.teraEligibility = normalized as TeraEligibility;
+        } else {
+          result.status = BulkUpsertEntryStatus.FAILURE;
+          result.code = BulkUpsertErrorCode.INVALID_TERA_ELIGIBILITY;
+          result.message = `teraEligibility must be DEFAULT, ALLOWED or BANNED (got ${String(raw)}).`;
+          results.push(result);
+          continue;
+        }
+      }
+
+      if (entry.teraPointValue !== undefined) {
+        const raw = entry.teraPointValue as unknown;
+        if (raw === null) {
+          row.teraPointValue = null;
+        } else if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) {
+          row.teraPointValue = raw;
+        } else {
+          result.status = BulkUpsertEntryStatus.FAILURE;
+          result.code = BulkUpsertErrorCode.INVALID_TERA_POINT_VALUE;
+          result.message = `teraPointValue must be a non-negative integer (got ${String(raw)}).`;
+          results.push(result);
+          continue;
+        }
+      }
+
       result.status = BulkUpsertEntryStatus.SUCCESS;
       results.push(result);
 
       // D-07/D-07b: dedup happens AFTER validation, keyed by resolved
       // pokemonId — every valid occurrence still reports success above,
-      // but only the LAST valid occurrence's pointValue gets persisted.
-      toPersist.set(pokemon.id, pointValue as number);
+      // but only the LAST valid occurrence gets persisted.
+      toPersist.set(pokemon.id, row);
     }
 
     // ---- PERSIST in one transaction (API-01) ----
     await AppDataSource.transaction(async (manager) => {
       const repo = manager.getRepository(SeasonPokemon);
 
-      const rows = Array.from(toPersist, ([pokemonId, pointValue]) => ({
-        seasonId: dto.seasonId,
-        pokemonId,
-        pointValue,
-      }));
+      // upsert() overwrites every column any row in the call supplies, so rows
+      // are grouped by which tera keys they carry: a row without a tera key
+      // must never reset that column via a sibling row's column set.
+      const groups = new Map<string, BulkPersistRow[]>();
+      for (const row of toPersist.values()) {
+        const key = `${'teraEligibility' in row}|${'teraPointValue' in row}`;
+        const group = groups.get(key) ?? [];
+        group.push(row);
+        groups.set(key, group);
+      }
 
       // Atomic upsert avoids the check-then-act race against
       // @Unique(['seasonId','pokemonId']) under concurrent bulk-upsert
       // requests (WR-01, 06-REVIEW.md).
-      if (rows.length > 0) {
+      for (const group of groups.values()) {
+        const rows = group.map((row) => ({ seasonId: dto.seasonId, ...row }));
         await repo.upsert(rows, ['seasonId', 'pokemonId']);
       }
     });
@@ -197,7 +248,7 @@ export class SeasonPokemonService extends BaseService<SeasonPokemon, SeasonPokem
       season: true,
       pokemon: { pokemonTypes: true, abilities: true, generation: true },
       gameStats: true,
-      seasonPokemonTeams: { team: true },
+      seasonPokemonTeams: { team: true, teraTypes: true },
     };
   }
 
