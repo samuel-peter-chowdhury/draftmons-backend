@@ -85,6 +85,11 @@ export class SeasonPokemonTeamService extends BaseService<SeasonPokemonTeam, Sea
           teamId: scalars.teamId ?? existing.teamId,
           teraTypeIds: teraTypeIds ?? (existing.teraTypes ?? []).map((t) => t.id),
         });
+      } else if (mergedActive === false) {
+        // An inactive row is never a captain (as on create): otherwise a later
+        // PUT { isActive: true } would resurrect an unvalidated captain.
+        scalars.isTeraCaptain = false;
+        nextTeraTypes = [];
       }
       // A non-captain write is never tera-validated, and its teraTypeIds are
       // ignored: only an active captain carries tera types.

@@ -45,6 +45,7 @@ export class SeasonService extends BaseService<Season, SeasonInputDto> {
     const created = await super.create(scalars as SeasonInputDto);
     if (bannedTypes !== undefined) {
       await this.saveBannedTypes(created.id, bannedTypes);
+      created.teraBannedTypes = bannedTypes;
     }
     return created;
   }
