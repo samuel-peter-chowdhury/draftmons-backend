@@ -1,9 +1,14 @@
-import { Request, Response, Router } from 'express';
+import { NextFunction, Request, Response, Router } from 'express';
 import { UserService } from '../services/user.service';
 import { BaseController } from './base.controller';
 import { User } from '../entities/user.entity';
 import { validateDto, validatePartialDto } from '../middleware/validation.middleware';
-import { isAuthenticated, isAdmin, isAdminOrUser } from '../middleware/auth.middleware';
+import {
+  AuthenticatedRequest,
+  isAuthenticated,
+  isAdmin,
+  isAdminOrUser,
+} from '../middleware/auth.middleware';
 import { UserInputDto, UserOutputDto } from '../dtos/user.dto';
 import { FindOptionsWhere, FindOptionsRelations } from 'typeorm';
 import { plainToInstance } from 'class-transformer';
@@ -73,6 +78,27 @@ export class UserController extends BaseController<User, UserInputDto, UserOutpu
     res.json(response);
   });
 
+  // BaseController.update is an arrow property, not a method, so there is no
+  // super.update to call: keep a handle on it before it is overridden below.
+  private readonly baseUpdate = this.update;
+
+  /**
+   * Provider ids are set only by the OAuth, link, merge and dev routes, never
+   * through PUT (a user could otherwise capture someone else's future sign-in),
+   * and only an admin may change an email. The fields stay in UserInputDto so
+   * such a PUT is a silent no-op rather than a forbidNonWhitelisted 400.
+   */
+  update = asyncHandler(async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (req.body && typeof req.body === 'object') {
+      delete req.body.googleId;
+      delete req.body.discordId;
+      if (!req.user?.isAdmin) {
+        delete req.body.email;
+      }
+    }
+    return this.baseUpdate(req, res, next);
+  });
+
   protected getFullTransformGroup(): string[] {
     return ['user.full'];
   }
@@ -110,7 +136,6 @@ export class UserController extends BaseController<User, UserInputDto, UserOutpu
    *       type: object
    *       required:
    *         - id
-   *         - email
    *         - isAdmin
    *         - isActive
    *         - createdAt
@@ -137,7 +162,8 @@ export class UserController extends BaseController<User, UserInputDto, UserOutpu
    *         email:
    *           type: string
    *           format: email
-   *           description: User's email address (unique)
+   *           nullable: true
+   *           description: User's email address (unique; null for a Discord sign-up without a verified email)
    *           example: "john.doe@example.com"
    *         isAdmin:
    *           type: boolean
@@ -158,6 +184,14 @@ export class UserController extends BaseController<User, UserInputDto, UserOutpu
    *           nullable: true
    *           description: User's Discord username
    *           example: "JohnDoe#1234"
+   *         hasGoogleLinked:
+   *           type: boolean
+   *           description: Whether a Google login is linked
+   *           example: true
+   *         hasDiscordLinked:
+   *           type: boolean
+   *           description: Whether a Discord login is linked
+   *           example: false
    *         timezone:
    *           type: string
    *           nullable: true
@@ -258,13 +292,14 @@ export class UserController extends BaseController<User, UserInputDto, UserOutpu
    *         email:
    *           type: string
    *           format: email
-   *           description: User's email address (must be unique)
+   *           nullable: true
+   *           description: User's email address (must be unique). Applied only for admins.
    *           example: "john.doe@example.com"
    *           maxLength: 255
    *         googleId:
    *           type: string
    *           nullable: true
-   *           description: User's Google OAuth ID
+   *           description: Ignored — set only by the Google OAuth and merge routes
    *           example: "1234567890"
    *           maxLength: 255
    *         showdownUsername:
@@ -531,7 +566,11 @@ export class UserController extends BaseController<User, UserInputDto, UserOutpu
    *     tags:
    *       - User
    *     summary: Update a user
-   *     description: Update an existing user's information. All fields are optional for partial updates.
+   *     description: |
+   *       Update an existing user's information. All fields are optional for partial updates.
+   *       `googleId` and `discordId` are never applied through this route (only the OAuth, link, merge and
+   *       dev routes set them), and `email` is applied only when the caller is an admin. Those fields are
+   *       accepted and silently ignored otherwise.
    *     security:
    *       - sessionAuth: []
    *     parameters:

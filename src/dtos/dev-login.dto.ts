@@ -1,4 +1,4 @@
-import { IsBoolean, IsEmail, IsOptional } from 'class-validator';
+import { IsBoolean, IsEmail, IsOptional, IsString } from 'class-validator';
 
 export class DevLoginInputDto {
   @IsEmail()
@@ -7,4 +7,17 @@ export class DevLoginInputDto {
   @IsOptional()
   @IsBoolean()
   isAdmin?: boolean;
+
+  // Identity simulation: like isAdmin, applied only when the user is created.
+  @IsOptional()
+  @IsString()
+  googleId?: string;
+
+  @IsOptional()
+  @IsString()
+  discordId?: string;
+
+  @IsOptional()
+  @IsString()
+  discordUsername?: string;
 }
