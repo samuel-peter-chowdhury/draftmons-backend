@@ -40,6 +40,8 @@ interface AuthSession {
   oauthMode?: OAuthMode;
   discordOAuthState?: string;
   discordRedirect?: string;
+  googleOAuthState?: string;
+  googleRedirect?: string;
   pendingMerge?: PendingMerge;
 }
 
@@ -97,10 +99,9 @@ export class AuthController {
     // Google OAuth routes
     this.router.get('/google', (req: Request, res: Response, next: NextFunction) => {
       const redirect = req.query.redirect as string | undefined;
-      const state =
+      authSession(req).googleRedirect =
         redirect === 'swagger' ? 'swagger' : (clientPathFromRedirect(redirect) ?? '/home');
-      authSession(req).oauthMode = 'login';
-      passport.authenticate('google', { scope: ['profile', 'email'], state })(req, res, next);
+      this.redirectToGoogle(req, res, next, 'login');
     });
 
     this.router.get('/google/link', this.startGoogleLink);
@@ -172,14 +173,39 @@ export class AuthController {
       res.redirect(this.profileUrl(user.id, 'linked=false&provider=google&error=already_linked_self'));
       return;
     }
-    authSession(req).oauthMode = 'link';
-    passport.authenticate('google', { scope: ['profile', 'email'], state: 'link' })(req, res, next);
+    delete authSession(req).googleRedirect;
+    this.redirectToGoogle(req, res, next, 'link');
   };
+
+  /**
+   * Redirects to Google's consent screen with a fresh single-use nonce as the
+   * OAuth `state`. The callback refuses a code whose state does not match, so
+   * a callback URL carrying someone else's code cannot be replayed in a
+   * victim's session (which would link the attacker's Google to the victim).
+   */
+  private redirectToGoogle(req: Request, res: Response, next: NextFunction, mode: OAuthMode): void {
+    const session = authSession(req);
+    const state = crypto.randomBytes(32).toString('hex');
+    session.googleOAuthState = state;
+    session.oauthMode = mode;
+    passport.authenticate('google', { scope: ['profile', 'email'], state })(req, res, next);
+  }
 
   googleCallback = (req: Request, res: Response, next: NextFunction): void => {
     const session = authSession(req);
     const mode: OAuthMode = session.oauthMode ?? 'login';
+    const sessionState = session.googleOAuthState;
+    const loginRedirect = session.googleRedirect;
+    // Nonce is single-use — delete it on success and failure alike.
     delete session.oauthMode;
+    delete session.googleOAuthState;
+    delete session.googleRedirect;
+
+    const state = req.query.state as string | undefined;
+    if (!state || state !== sessionState) {
+      res.redirect(this.failureRedirect(req, mode, 'google', 'state_mismatch'));
+      return;
+    }
 
     passport.authenticate(
       'google',
@@ -189,8 +215,7 @@ export class AuthController {
           res.redirect(this.failureRedirect(req, mode, 'google', 'google_failed'));
           return;
         }
-        const state = req.query.state as string | undefined;
-        this.applyIdentity(req, res, mode, identity, state).catch(next);
+        this.applyIdentity(req, res, mode, identity, loginRedirect).catch(next);
       },
     )(req, res, next);
   };
@@ -340,7 +365,7 @@ export class AuthController {
   /**
    * Acts on a provider identity once it is known: logs in (or signs up) in
    * login mode, or links / stages a merge in link mode, and redirects.
-   * `loginRedirect` is the Google `state` or the stored Discord path.
+   * `loginRedirect` is the stored Google or Discord path (or `swagger`).
    */
   private async applyIdentity(
     req: Request,
@@ -787,7 +812,7 @@ export class AuthController {
    *     summary: Google OAuth callback
    *     description: |
    *       The one registered callback for both modes, chosen by the session's oauthMode (login when missing).
-   *       Login: signs in, links by verified email, or creates the user, then redirects to the state path
+   *       Login: signs in, links by verified email, or creates the user, then redirects to the stored path (a `state` that does not match the session nonce is refused)
    *       (`/?authError=google_failed` on failure). Link: redirects to `/user/{id}?linked=true&provider=google`,
    *       `?linked=false&provider=google&error=<code>`, or `?merge=pending` when the Google account belongs to another user.
    *     responses:

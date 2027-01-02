@@ -22,7 +22,13 @@ export const configurePassport = (userService: UserService): void => {
         passReqToCallback: true,
       },
       (_req, _accessToken, _refreshToken, profile, done) => {
-        const email = profile.emails?.[0]?.value?.trim().toLowerCase() || null;
+        // An unverified email is treated as none: it must never auto-link to the
+        // account that owns that address.
+        const primary = profile.emails?.[0];
+        const email =
+          primary && primary.verified !== false
+            ? primary.value?.trim().toLowerCase() || null
+            : null;
         const identity: OAuthIdentity = {
           provider: 'google',
           providerId: profile.id,

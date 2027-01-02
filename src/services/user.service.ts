@@ -1,4 +1,4 @@
-import { Brackets, FindOptionsRelations, FindOptionsWhere, Repository } from 'typeorm';
+import { Brackets, FindOptionsRelations, FindOptionsWhere, IsNull, Not, Repository } from 'typeorm';
 import { User } from '../entities/user.entity';
 import { Team } from '../entities/team.entity';
 import { BaseService } from './base.service';
@@ -8,7 +8,7 @@ import { deleteOwnedBlob } from '../utils/blob.utils';
 import { PaginatedResponse, PaginationOptions, SortOptions } from '../utils/pagination.utils';
 import { hydrateRelations } from '../utils/relation-hydration.utils';
 import { Request } from 'express';
-import { ValidationError } from '../errors';
+import { ConflictError, ValidationError } from '../errors';
 import { toID } from '../utils/showdown-id.utils';
 import {
   findEffectiveUsernameConflict,
@@ -239,13 +239,23 @@ export class UserService extends BaseService<User, UserInputDto> {
     return this.findOne({ id: userId });
   }
 
-  /** Clears one provider id. The caller has checked it is not the last one. */
+  /**
+   * Clears one provider id. The update is conditional on the other provider
+   * still being linked, so two concurrent unlinks cannot leave the account
+   * with no sign-in method.
+   */
   async unlinkProvider(userId: number, provider: OAuthProvider): Promise<User> {
     const patch: Partial<User> =
       provider === 'discord'
         ? { discordId: null, discordUsername: null }
         : { googleId: null };
-    await this.userRepository.update({ id: userId }, patch);
+    const other = provider === 'discord' ? 'googleId' : 'discordId';
+    const result = await this.userRepository.update({ id: userId, [other]: Not(IsNull()) }, patch);
+    if (!result.affected) {
+      throw new ConflictError(
+        `${provider === 'discord' ? 'Discord' : 'Google'} is this account's only sign-in method`,
+      );
+    }
     return this.findOne({ id: userId });
   }
 }

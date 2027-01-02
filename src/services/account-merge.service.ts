@@ -93,7 +93,7 @@ export class AccountMergeService {
     let sourceAvatarToDelete: string | null = null;
 
     await AppDataSource.transaction(async (m) => {
-      const loaded = await this.load(m, targetId, pending);
+      const loaded = await this.load(m, targetId, pending, true);
       const { target, source } = loaded;
       const plan: MergePlan = planAccountMerge(toMergeUser(target), toMergeUser(source), loaded.context);
       if (plan.blockers.length > 0) {
@@ -125,7 +125,12 @@ export class AccountMergeService {
 
       // 3. The target takes the merged profile.
       // The plan only copies non-empty source values, so no column is nulled here.
-      await m.update(User, { id: target.id }, plan.userPatch as Partial<User>);
+      const userPatch = { ...plan.userPatch } as Partial<User>;
+      // Discord avatar, only when neither account has one.
+      if (!target.avatarUrl && !source.avatarUrl && pending.avatarUrl) {
+        userPatch.avatarUrl = pending.avatarUrl;
+      }
+      await m.update(User, { id: target.id }, userPatch);
 
       // 4. Nothing references the source now; a leftover RESTRICT row fails loudly.
       await m.delete(User, { id: source.id });
@@ -153,10 +158,18 @@ export class AccountMergeService {
     return this.userRepository.manager;
   }
 
-  private async load(m: EntityManager, targetId: number, pending: PendingMerge): Promise<LoadedMerge> {
+  private async load(
+    m: EntityManager,
+    targetId: number,
+    pending: PendingMerge,
+    lockUsers = false,
+  ): Promise<LoadedMerge> {
     const key = providerIdKey(pending.provider);
-    const target = await m.findOne(User, { where: { id: targetId } });
-    const source = await m.findOne(User, { where: { id: pending.sourceUserId } });
+    // Inside the execute transaction, lock both user rows so nothing is
+    // re-parented to the source between this read and its delete.
+    const lock = lockUsers ? ({ mode: 'pessimistic_write' } as const) : undefined;
+    const target = await m.findOne(User, { where: { id: targetId }, lock });
+    const source = await m.findOne(User, { where: { id: pending.sourceUserId }, lock });
     if (!target) throw new NotFoundError('User', String(targetId));
     // Stale: the source is gone, no longer owns the identity, or the target
     // gained its own id for this provider since the merge was staged.
