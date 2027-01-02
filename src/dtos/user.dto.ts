@@ -12,7 +12,7 @@ export class UserOutputDto extends BaseOutputDto {
   lastName: string;
 
   @Expose()
-  email: string;
+  email: string | null;
 
   @Expose()
   isAdmin: boolean;
@@ -32,6 +32,10 @@ export class UserOutputDto extends BaseOutputDto {
   @Expose()
   @Transform(({ obj }) => !!obj.discordId)
   hasDiscordLinked: boolean;
+
+  @Expose()
+  @Transform(({ obj }) => !!obj.googleId)
+  hasGoogleLinked: boolean;
 
   @Expose()
   timezone: string;
@@ -62,7 +66,7 @@ export class UserInputDto extends BaseInputDto {
   @Expose()
   @IsOptional()
   @IsString()
-  email: string;
+  email: string | null;
 
   @Expose()
   @IsOptional()

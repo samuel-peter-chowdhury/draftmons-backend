@@ -14,6 +14,7 @@ import {
   findEffectiveUsernameConflict,
   getEffectiveShowdownUsername,
 } from '../utils/team-showdown.utils';
+import { OAuthIdentity, OAuthProvider, providerIdKey } from '../utils/account-auth.utils';
 
 @Service()
 export class UserService extends BaseService<User, UserInputDto> {
@@ -112,7 +113,8 @@ export class UserService extends BaseService<User, UserInputDto> {
             .orWhere("CONCAT(user.firstName, ' ', user.lastName) ILIKE :nameLike", {
               nameLike: `%${nameLike}%`,
             })
-            .orWhere('user.email ILIKE :nameLike', { nameLike: `%${nameLike}%` });
+            .orWhere('user.email ILIKE :nameLike', { nameLike: `%${nameLike}%` })
+            .orWhere('user.discordUsername ILIKE :nameLike', { nameLike: `%${nameLike}%` });
         }),
       );
     }
@@ -147,5 +149,103 @@ export class UserService extends BaseService<User, UserInputDto> {
       pageSize,
       totalPages: Math.ceil(total / pageSize),
     };
+  }
+  // -------------------------------------------------------------------------
+  // OAuth identities
+  // -------------------------------------------------------------------------
+
+  /** The user whose googleId/discordId equals `providerId`, or null. */
+  async findByProviderId(provider: OAuthProvider, providerId: string): Promise<User | null> {
+    return this.userRepository.findOne({ where: { [providerIdKey(provider)]: providerId } });
+  }
+
+  /** Case-insensitive email lookup; the lowest id wins when several rows match. */
+  async findByEmailInsensitive(email: string): Promise<User | null> {
+    return this.userRepository
+      .createQueryBuilder('user')
+      .where('LOWER(user.email) = LOWER(:email)', { email })
+      .orderBy('user.id', 'ASC')
+      .getOne();
+  }
+
+  /**
+   * Executes a login-mode resolution: logs in a known identity (refreshing the
+   * Discord name), links it onto an email match, or creates a new user.
+   */
+  async findOrCreateFromOAuth(
+    identity: OAuthIdentity,
+    resolution: { action: 'login' | 'link_then_login'; userId: number } | { action: 'create' },
+  ): Promise<User> {
+    const key = providerIdKey(identity.provider);
+
+    if (resolution.action === 'create') {
+      // The email is unique: when another user already holds it (an owner with a
+      // different id for this provider), the new user gets none.
+      const emailTaken = identity.email
+        ? (await this.findByEmailInsensitive(identity.email)) !== null
+        : false;
+      const isDiscord = identity.provider === 'discord';
+      const entity = this.userRepository.create({
+        [key]: identity.providerId,
+        email: emailTaken ? null : identity.email,
+        firstName: identity.firstName,
+        lastName: identity.lastName,
+        discordUsername: isDiscord ? identity.providerUsername : null,
+        avatarUrl: identity.avatarUrl,
+      });
+      return this.userRepository.save(entity);
+    }
+
+    const user = await this.findOne({ id: resolution.userId });
+    const patch: Partial<User> = {};
+    if (resolution.action === 'link_then_login') {
+      patch[key] = identity.providerId;
+    }
+    if (
+      identity.provider === 'discord' &&
+      identity.providerUsername &&
+      identity.providerUsername !== user.discordUsername
+    ) {
+      patch.discordUsername = identity.providerUsername;
+    }
+    if (!user.avatarUrl && identity.avatarUrl) {
+      patch.avatarUrl = identity.avatarUrl;
+    }
+    if (Object.keys(patch).length > 0) {
+      await this.userRepository.update({ id: user.id }, patch);
+    }
+    return this.findOne({ id: user.id });
+  }
+
+  /**
+   * Attaches an unclaimed identity to `userId` (a plain link). Copies the
+   * verified email only when the user has none and nobody else holds it, and the
+   * Discord avatar only when the user has none.
+   */
+  async linkIdentity(userId: number, identity: OAuthIdentity): Promise<User> {
+    const user = await this.findOne({ id: userId });
+    const patch: Partial<User> = { [providerIdKey(identity.provider)]: identity.providerId };
+    if (identity.provider === 'discord') {
+      patch.discordUsername = identity.providerUsername;
+    }
+    if (!user.email && identity.email) {
+      const holder = await this.findByEmailInsensitive(identity.email);
+      if (!holder) patch.email = identity.email;
+    }
+    if (!user.avatarUrl && identity.avatarUrl) {
+      patch.avatarUrl = identity.avatarUrl;
+    }
+    await this.userRepository.update({ id: userId }, patch);
+    return this.findOne({ id: userId });
+  }
+
+  /** Clears one provider id. The caller has checked it is not the last one. */
+  async unlinkProvider(userId: number, provider: OAuthProvider): Promise<User> {
+    const patch: Partial<User> =
+      provider === 'discord'
+        ? { discordId: null, discordUsername: null }
+        : { googleId: null };
+    await this.userRepository.update({ id: userId }, patch);
+    return this.findOne({ id: userId });
   }
 }

@@ -15,6 +15,7 @@ import { readLimiter, writeLimiter, authLimiter, adminLimiter } from './middlewa
 import { csrfProtection } from './middleware/csrf.middleware';
 import { configurePassport } from './config/passport.config';
 import { AuthController } from './controllers/auth.controller';
+import { AccountMergeService } from './services/account-merge.service';
 import { LeagueController } from './controllers/league.controller';
 import { UserService } from './services/user.service';
 import { LeagueService } from './services/league.service';
@@ -337,7 +338,7 @@ export class App {
   private async initializeControllers(): Promise<void> {
     // Create and set up controllers
     const adminController = new AdminController(this.adminService);
-    const authController = new AuthController(this.userService);
+    const authController = new AuthController(this.userService, Container.get(AccountMergeService));
     const abilityController = new AbilityController(this.abilityService);
     const gameStatController = new GameStatController(this.gameStatService);
     const gameController = new GameController(this.gameService);

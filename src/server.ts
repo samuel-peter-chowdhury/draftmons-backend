@@ -36,12 +36,13 @@ function validateProductionEnv(): void {
     }
   }
 
-  // Warn if Discord OAuth2 vars are missing (non-fatal — account linking will be broken)
+  // Warn if Discord OAuth2 vars are missing, in every environment (non-fatal — Discord
+  // sign-in and linking answer `not_configured` instead of redirecting to Discord)
   const discordOAuthVars = ['DISCORD_CLIENT_ID', 'DISCORD_CLIENT_SECRET', 'DISCORD_CALLBACK_URL'];
   const missingDiscord = discordOAuthVars.filter((key) => !process.env[key]);
-  if (APP_CONFIG.isProduction && missingDiscord.length > 0) {
+  if (missingDiscord.length > 0) {
     console.warn(
-      `Warning: Missing Discord OAuth2 vars: ${missingDiscord.join(', ')} — account linking will not work`,
+      `Warning: Missing Discord OAuth2 vars: ${missingDiscord.join(', ')} — Discord sign-in and account linking will not work`,
     );
   }
 

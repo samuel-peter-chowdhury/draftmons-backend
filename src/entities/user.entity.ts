@@ -6,26 +6,26 @@ import { TeamBuild } from './team-build.entity';
 
 @Entity('user')
 export class User extends BaseApplicationEntity {
-  @Column({ nullable: true })
-  firstName: string;
+  @Column({ type: 'varchar', nullable: true })
+  firstName: string | null;
 
-  @Column({ nullable: true })
-  lastName: string;
+  @Column({ type: 'varchar', nullable: true })
+  lastName: string | null;
 
-  @Column({ unique: true })
-  email: string;
+  @Column({ type: 'varchar', unique: true, nullable: true })
+  email: string | null;
 
   @Column({ default: false })
   isAdmin: boolean;
 
-  @Column({ nullable: true, unique: true })
-  googleId: string;
+  @Column({ type: 'varchar', nullable: true, unique: true })
+  googleId: string | null;
 
   @Column({ nullable: true })
   showdownUsername: string;
 
-  @Column({ nullable: true })
-  discordUsername: string;
+  @Column({ type: 'varchar', nullable: true })
+  discordUsername: string | null;
 
   @Column({ type: 'varchar', length: 20, nullable: true, unique: true })
   discordId: string | null;
